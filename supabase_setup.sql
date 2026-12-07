@@ -108,3 +108,24 @@ notify pgrst, 'reload schema';
 -- ─────────────────────────────────────────────
 alter table notices add column if not exists views integer not null default 0;
 notify pgrst, 'reload schema';
+
+-- ─────────────────────────────────────────────
+-- 😆 이모티콘 반응 (2026-12-08 추가) — 이 부분만 따로 Run 해도 안전해요
+--   target: 'notice'(공지) / 'event'(일정) / 'photo'(사진), target_id: 그 글의 번호
+--   한 사람이 같은 글에 같은 이모티콘은 한 번만 (다시 누르면 앱이 지워서 취소)
+-- ─────────────────────────────────────────────
+create table if not exists reactions (
+  id bigint generated always as identity primary key,
+  target text not null,
+  target_id bigint not null,
+  emoji text not null,
+  username text not null,
+  name text not null,
+  created_at timestamptz default now(),
+  unique (target, target_id, emoji, username)
+);
+create index if not exists reactions_target_idx on reactions(target, target_id);
+alter table reactions enable row level security;
+grant all on reactions to service_role;
+grant all on all sequences in schema public to service_role;
+notify pgrst, 'reload schema';

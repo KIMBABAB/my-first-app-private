@@ -1,7 +1,8 @@
 """
 YUNANTAE (Streamlit + Supabase)
 - 로그인: 관리자(Secrets) / 회원(가입 신청 → 관리자 승인)
-- 메뉴: 홈, 공지사항, 공유 달력, 사진첩(앨범·댓글), Q&A, (관리자) 회원 관리
+- 메뉴: 홈, 공지사항, 공유 달력(날짜 칸을 누르면 그날 일정 창), 사진첩(앨범·댓글), Q&A, (관리자) 회원 관리
+- 😆 이모티콘 반응: 공지·일정·사진에 웃겨요/좋아요/최고예요/놀라워요/슬퍼요/눈물나요 (reactions 표)
 - 🔔 알림: 누가 글·댓글을 쓰면 다른 회원 화면에 알림(팝업 + 종 모양 숫자)이 떠요 (notifications 표)
 - 자동 로그인: '로그인 상태 유지'를 켜면 30일 동안 다시 로그인하지 않아도 돼요 (브라우저 쿠키 + login_tokens 표)
 - 자료는 Supabase(무료 DB + 파일 저장소)에 저장돼서 앱이 재시작돼도 사라지지 않아요.
@@ -457,6 +458,80 @@ def update_ticker():
                 unsafe_allow_html=True)
 
 # ─────────────────────────────────────────────
+# 2-5. 😆 이모티콘 반응 (공지 · 일정 · 사진)
+#   - 글 아래 이모티콘 버튼을 누르면 반응이 남고, 한 번 더 누르면 취소돼요 (사람마다 이모티콘별 1번).
+#   - 내가 누른 이모티콘은 분홍색으로 보이고, 버튼에 마우스를 올리면 누가 눌렀는지 보여요.
+#   - reactions 표에 저장해요. 표가 없으면 반응 버튼만 조용히 숨겨지고 나머지는 그대로예요.
+#   - 반응 버튼 부분만 다시 그려서(@st.fragment) 사진첩처럼 무거운 화면도 빠르게 바뀌어요.
+# ─────────────────────────────────────────────
+REACTIONS = [("😆", "웃겨요"), ("😍", "좋아요"), ("👍", "최고예요"), ("😮", "놀라워요"), ("😢", "슬퍼요"), ("😭", "눈물나요")]
+RX_CSS = """<style>
+div[class*="st-key-rx_"]{gap:4px !important;flex-wrap:wrap !important}
+div[class*="st-key-rx_"] button{min-height:30px !important;height:30px;padding:0 9px !important;border-radius:999px !important;
+  font-size:14px !important;line-height:1 !important}
+div[class*="st-key-rx_"] button p{font-size:14px !important}
+div[class*="st-key-rx_"] button[data-testid="stBaseButton-secondary"]{background:#fff;border:1px solid #dde3ea;color:#33414f}
+div[class*="st-key-rx_"] button[data-testid="stBaseButton-primary"]{background:#ffe3e8 !important;border:1px solid #e63956 !important;
+  color:#c8102e !important;font-weight:700}
+</style>"""
+
+
+def load_reactions(target, ids):
+    """여러 글의 반응을 한 번에 불러와요 → {글 번호: [반응, …]} / 표가 없으면 None"""
+    ids = [i for i in ids if i is not None]
+    if not ids:
+        return {}
+    try:
+        data = (db.table("reactions").select("*").eq("target", target).in_("target_id", ids)
+                .order("created_at").execute().data or [])
+    except Exception:
+        return None
+    out = {}
+    for r in data:
+        out.setdefault(r["target_id"], []).append(r)
+    return out
+
+
+def drop_reactions(target, ids):
+    """글·사진을 지울 때 그 반응도 같이 지워요"""
+    ids = [i for i in ids if i is not None]
+    if ids:
+        try:
+            db.table("reactions").delete().eq("target", target).in_("target_id", ids).execute()
+        except Exception:
+            pass
+
+
+@st.fragment
+def reaction_bar(me, target, tid, rs, where=""):
+    """이모티콘 반응 버튼 한 줄. rs = 이 글의 반응 목록 (load_reactions 결과에서 꺼낸 것)
+    where = 같은 글이 한 화면에 두 번 나올 때(달력 창 + 아래 목록) 버튼 이름이 겹치지 않게 붙이는 표시"""
+    if rs is None:          # reactions 표가 없으면 아무것도 안 그려요
+        return
+    ck = f"rx_cache_{target}_{tid}"
+    rs = st.session_state.get(ck, rs)      # 방금 누른 뒤 다시 그릴 때는 새로 불러온 목록을 써요
+    with st.container(horizontal=True, gap="small", key=f"rx_{target}_{tid}_{where}"):
+        for emo, label in REACTIONS:
+            who = [r for r in rs if r["emoji"] == emo]
+            mine = any(r["username"] == me["username"] for r in who)
+            names = ", ".join(dict.fromkeys(r["name"] for r in who))
+            tip = f"{label} · {names}" if names else f"{label} — 눌러서 반응 남기기"
+            if st.button(f"{emo} {len(who)}" if who else emo, key=f"rxb_{target}_{tid}_{where}_{emo}",
+                         type="primary" if mine else "secondary", help=tip, width="content"):
+                try:
+                    if mine:
+                        (db.table("reactions").delete().eq("target", target).eq("target_id", tid)
+                         .eq("emoji", emo).eq("username", me["username"]).execute())
+                    else:
+                        db.table("reactions").insert({"target": target, "target_id": tid, "emoji": emo,
+                                                      "username": me["username"], "name": me["name"]}).execute()
+                except Exception:
+                    pass        # 두 번 빨리 눌러 겹친 경우 등은 조용히 넘어가요
+                st.session_state[ck] = (load_reactions(target, [tid]) or {}).get(tid, [])
+                st.rerun(scope="fragment")
+
+
+# ─────────────────────────────────────────────
 # 3-0. 크리스마스 배경 (로그인 화면 전용) — 그림은 모두 코드로 그려서 외부 파일이 필요 없어요
 # ─────────────────────────────────────────────
 def _tree(x, base, w, h, c="#0f3d2a"):
@@ -795,6 +870,9 @@ CAL_CSS = """
 .mcal td{vertical-align:top;height:92px;background:#f4f7fb;border-radius:8px;padding:4px 5px;overflow:hidden}
 .mcal td.out{opacity:.35}
 .mcal td.today{outline:2px solid #1d6fd8}
+.mcal td[data-day]{cursor:pointer;transition:background .15s,box-shadow .15s}
+.mcal td[data-day]:hover{background:#e6eefb;box-shadow:inset 0 0 0 2px #9bbcf0}
+.mcal td.pick{background:#fff4d6;box-shadow:inset 0 0 0 2px #f0b400}
 .mcal .dn{font-size:13px;font-weight:700}
 .mcal .ev{display:block;font-size:11.5px;line-height:1.35;margin-top:2px;padding:1px 4px;border-radius:4px;
   background:#dbe8ff;color:#123;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -804,8 +882,9 @@ CAL_CSS = """
 """
 
 
-def month_html(m, by_day, today):
-    """한 달을 7칸 표로 그려요 (휴대폰에서도 7칸 그대로 보여요)"""
+def month_html(m, by_day, today, pick=None):
+    """한 달을 7칸 표로 그려요 (휴대폰에서도 7칸 그대로 보여요)
+    - 이번 달 칸에는 data-day(날짜)를 붙여서, 칸을 누르면 그날 일정 창이 열려요."""
     head = "".join(f'<th class="{"sun" if w == "일" else "sat" if w == "토" else ""}">{w}</th>' for w in WEEK_SUN)
     body = ""
     for week in calendar.Calendar(firstweekday=6).monthdatescalendar(m.year, m.month):
@@ -814,6 +893,7 @@ def month_html(m, by_day, today):
             cls = []
             if d.month != m.month: cls.append("out")
             if d == today: cls.append("today")
+            if d == pick and d.month == m.month: cls.append("pick")
             if d.weekday() == 6: cls.append("sun")
             if d.weekday() == 5: cls.append("sat")
             evs = by_day.get(d.isoformat(), []) if d.month == m.month else []
@@ -821,7 +901,8 @@ def month_html(m, by_day, today):
                 f'<span class="ev" title="{html.escape(e["title"])}">'
                 f'{html.escape((e.get("ev_time") or "") + " " + e["title"]).strip()}</span>' for e in evs[:3])
             more = f'<span class="more">+{len(evs) - 3}</span>' if len(evs) > 3 else ""
-            body += f'<td class="{" ".join(cls)}"><span class="dn">{d.day}</span>{chips}{more}</td>'
+            day_attr = f' data-day="{d.isoformat()}"' if d.month == m.month else ""
+            body += f'<td class="{" ".join(cls)}"{day_attr}><span class="dn">{d.day}</span>{chips}{more}</td>'
         body += "</tr>"
     return CAL_CSS + f'<table class="mcal"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
 
@@ -912,6 +993,74 @@ document.getElementById("b").onclick = async function () {{
                            mime="text/csv", width="stretch", on_click="ignore")
 
 
+# ── 달력 칸 누르기 ──
+#   Streamlit의 st.components.v2로 달력 표를 그리고, 칸을 누르면 그 날짜를 파이썬으로 돌려받아요.
+#   (예전 Streamlit이라 v2가 없으면 예전처럼 그림만 보여 주고, 아래 '날짜별 일정'으로 보면 돼요)
+CAL_CLICK_JS = """
+export default function (component) {
+  const { data, setTriggerValue, parentElement } = component;
+  let box = parentElement.querySelector(".ytcal");
+  if (!box) { box = document.createElement("div"); box.className = "ytcal"; parentElement.appendChild(box); }
+  box.innerHTML = data;
+  box.querySelectorAll("td[data-day]").forEach(function (td) {
+    td.onclick = function () { setTriggerValue("day", td.getAttribute("data-day")); };
+  });
+}
+"""
+try:
+    _cal_click = st.components.v2.component("yt_calendar_click", js=CAL_CLICK_JS)
+except Exception:
+    _cal_click = None
+
+
+def day_events(me, day, where):
+    """그 날짜의 일정 카드들 (메모 · 작성자 · 😆 반응 · 삭제). where는 버튼 이름이 겹치지 않게 붙이는 표시"""
+    day_evs = rows("events", order="ev_time", desc=False, ev_date=day.isoformat())
+    if not day_evs:
+        st.info("이 날은 일정이 없어요.")
+        return
+    rx = load_reactions("event", [e["id"] for e in day_evs])
+    for e in day_evs:
+        with st.container(border=True):
+            st.markdown(f"**{e.get('ev_time') or '종일'} · {e['title']}**")
+            if e.get("memo"):
+                st.write(e["memo"])
+            st.caption(f"{e['author']} 작성")
+            reaction_bar(me, "event", e["id"], None if rx is None else rx.get(e["id"], []), where)
+            if can_edit(me, e):
+                if st.button("삭제", key=f"evdel{where}{e['id']}", type="tertiary"):
+                    db.table("events").delete().eq("id", e["id"]).execute()
+                    drop_reactions("event", [e["id"]]); st.rerun()
+
+
+@st.dialog("📅 일정 보기", width="medium", on_dismiss="rerun")   # 창을 닫으면 달력·목록도 새로 그려요
+def day_dialog(me, day):
+    st.markdown(f"#### {day.year}년 {day.month}월 {day.day}일 ({WEEK[day.weekday()]})")
+    day_events(me, day, "dlg")
+    with st.expander("✏️ 이 날 새 일정 쓰기"):
+        with st.form("ev_add_dlg", clear_on_submit=True):
+            title = st.text_input("제목")
+            all_day = st.checkbox("종일", value=True)
+            t = st.time_input("시간 (종일 체크를 끄면 적용)", value=dt.time(9, 0))
+            memo = st.text_area("메모")
+            if st.form_submit_button("저장", type="primary"):
+                if title.strip():
+                    add_event(me, day, None if all_day else t.strftime("%H:%M"), title, memo)
+                    st.rerun()
+                else:
+                    st.error("제목을 적어 주세요.")
+
+
+def add_event(me, d, ev_time, title, memo):
+    db.table("events").insert({
+        "ev_date": d.isoformat(), "ev_time": ev_time,
+        "title": title.strip(), "memo": memo.strip(),
+        "author": me["name"], "author_id": me["username"]}).execute()
+    st.session_state.cal_month = d.replace(day=1)
+    notify(me, "📅 달력", f"새 일정 {d.month}/{d.day}: {_short(title)}")
+    st.toast("일정을 저장했어요.", icon="✅")
+
+
 def calendar_page(me):
     st.header("📅 공유 달력")
     today = dt.datetime.now(KST).date()
@@ -936,27 +1085,29 @@ def calendar_page(me):
     for e in evs:
         by_day.setdefault(e["ev_date"], []).append(e)
 
-    st.markdown(month_html(m, by_day, today), unsafe_allow_html=True)
-    st.caption(f"이번 달 일정 {len(evs)}개 · 파란 테두리가 오늘이에요.")
+    # 아래 '날짜별 일정'에서 고른 날짜 (달을 바꾸면 그 달 1일, 이번 달이면 오늘)
+    if st.session_state.get("cal_pick_month") != m:
+        st.session_state["cal_pick"] = today if m == today.replace(day=1) else m
+        st.session_state["cal_pick_month"] = m
+    pick = st.session_state["cal_pick"]
+    cal = month_html(m, by_day, today, pick)
+    if _cal_click:
+        res = _cal_click(data=cal, key=f"calclick{m.isoformat()}", on_day_change=lambda: None)
+        clicked = getattr(res, "day", None)
+        if clicked:
+            day = dt.date.fromisoformat(clicked)
+            st.session_state["cal_pick"] = day
+            day_dialog(me, day)
+    else:
+        st.markdown(cal, unsafe_allow_html=True)
+    st.caption(f"이번 달 일정 {len(evs)}개 · 파란 테두리가 오늘이에요 · **날짜 칸을 누르면 그날 일정이 열려요.**")
     calendar_downloads(m, evs, by_day)
 
     st.divider()
     left, right = st.columns(2)
     with left:
-        default_day = today if m == today.replace(day=1) else m
-        pick = st.date_input("📌 날짜별 일정 자세히 보기", value=default_day)
-        day_evs = rows("events", order="ev_time", desc=False, ev_date=pick.isoformat())
-        if not day_evs:
-            st.info("이 날은 일정이 없어요.")
-        for e in day_evs:
-            with st.container(border=True):
-                st.markdown(f"**{e.get('ev_time') or '종일'} · {e['title']}**")
-                if e.get("memo"):
-                    st.write(e["memo"])
-                st.caption(f"{e['author']} 작성")
-                if can_edit(me, e):
-                    if st.button("삭제", key=f"evdel{e['id']}"):
-                        db.table("events").delete().eq("id", e["id"]).execute(); st.rerun()
+        pick = st.date_input("📌 날짜별 일정 자세히 보기", key="cal_pick")
+        day_events(me, pick, "list")
     with right:
         with st.form("ev_add", clear_on_submit=True):
             st.markdown("**✏️ 새 일정 쓰기**")
@@ -967,13 +1118,8 @@ def calendar_page(me):
             memo = st.text_area("메모")
             if st.form_submit_button("저장", type="primary"):
                 if title.strip():
-                    db.table("events").insert({
-                        "ev_date": d.isoformat(), "ev_time": None if all_day else t.strftime("%H:%M"),
-                        "title": title.strip(), "memo": memo.strip(),
-                        "author": me["name"], "author_id": me["username"]}).execute()
-                    st.session_state.cal_month = d.replace(day=1)
-                    notify(me, "📅 달력", f"새 일정 {d.month}/{d.day}: {_short(title)}")
-                    st.success("저장했어요."); st.rerun()
+                    add_event(me, d, None if all_day else t.strftime("%H:%M"), title, memo)
+                    st.rerun()
                 else:
                     st.error("제목을 적어 주세요.")
 
@@ -1128,6 +1274,8 @@ def notice_view(me, n, items):
         f"<div class='nv-meta'><span><b>작성자</b>{html.escape(n['author'])}</span>"
         f"<span><b>등록일</b>{_ndate(n)}</span>{views}<span><b>번호</b>{n['_no']}</span></div>"
         f"<div class='nv-body'>{body}</div></div>", unsafe_allow_html=True)
+    rx = load_reactions("notice", [n["id"]])
+    reaction_bar(me, "notice", n["id"], None if rx is None else rx.get(n["id"], []))
 
     # 이전글(더 오래된 글) / 다음글(더 최근 글)
     i = next(k for k, x in enumerate(items) if x["id"] == n["id"])
@@ -1158,6 +1306,7 @@ def notice_view(me, n, items):
         c1, c2, _ = st.columns([1, 1, 3])
         if c1.button("삭제", type="primary", key="nv_del_yes"):
             db.table("notices").delete().eq("id", n["id"]).execute()
+            drop_reactions("notice", [n["id"]])
             st.session_state.update(notice_id=None, nv_del_ask=None); st.rerun()
         if c2.button("취소", key="nv_del_no"):
             st.session_state["nv_del_ask"] = None; st.rerun()
@@ -1324,6 +1473,7 @@ def album_photos(me, album, pics, albums):
                     except Exception:
                         pass
                 db.table("albums").delete().eq("id", album_id).execute()   # 사진·댓글도 함께 삭제
+                drop_reactions("photo", [p["id"] for p in pics])
                 st.session_state["album"] = None; st.rerun()
 
     # 업로드: 지금 보고 있는 앨범에 바로 들어가요
@@ -1363,6 +1513,7 @@ def album_photos(me, album, pics, albums):
         cm_ok = False
         st.warning("💬 댓글 표(`photo_comments`)가 아직 없어요. (사진은 그대로 볼 수 있어요)")
 
+    rx = load_reactions("photo", [p["id"] for p in pics])      # 😆 반응도 한 번에 불러와요
     zip_download(pics, tag)
 
     cols = st.columns(3)
@@ -1377,6 +1528,7 @@ def album_photos(me, album, pics, albums):
             cs = comments.get(p["id"], [])
             cnt = f"  ·  💬 {len(cs)}" if cs else ""
             st.caption(f"{p.get('caption') or ''}  ·  {p['author']}{cnt}")
+            reaction_bar(me, "photo", p["id"], None if rx is None else rx.get(p["id"], []))
             b1, b2, b3 = st.columns(3)
             if data:
                 b1.download_button("⬇", data, file_name=photo_filename(p), key=f"pdl{p['id']}", help="다운로드",
@@ -1394,7 +1546,8 @@ def album_photos(me, album, pics, albums):
                                 db.table("photos").update({"album_id": to}).eq("id", p["id"]).execute(); st.rerun()
                 if b3.button("🗑", key=f"pdel{p['id']}", help="사진 삭제", width="stretch"):
                     db.storage.from_("photos").remove([p["path"]])
-                    db.table("photos").delete().eq("id", p["id"]).execute(); st.rerun()   # 댓글도 자동 삭제
+                    db.table("photos").delete().eq("id", p["id"]).execute()   # 댓글도 자동 삭제
+                    drop_reactions("photo", [p["id"]]); st.rerun()
             if cm_ok:
                 photo_comments(me, p, cs)
 
@@ -1512,6 +1665,10 @@ if not me:
 if st.session_state.pop("set_cookie", None):
     write_cookie(st.session_state["token"], TOKEN_DAYS)   # 방금 '로그인 상태 유지'로 로그인함
 
+# 😆 반응 버튼이 잠깐 기억해 둔 목록은 화면 전체를 새로 그릴 때마다 비워요 (항상 최신 반응을 보여 주려고)
+for _k in [k for k in st.session_state if str(k).startswith("rx_cache_")]:
+    del st.session_state[_k]
+
 # 접속 중에 사용 중지·삭제되면 바로 로그아웃
 if not me["admin"]:
     cur = rows("users", username=me["username"])
@@ -1520,6 +1677,7 @@ if not me["admin"]:
 
 # ── 크리스마스 배경 + 상단 메뉴바 (휴대폰에서도 바로 보이게 화면 맨 위에 가로로) ──
 st.markdown(christmas_css("app"), unsafe_allow_html=True)
+st.markdown(RX_CSS, unsafe_allow_html=True)            # 😆 반응 버튼 모양 (화면 전체에 한 번만)
 st.markdown("""
 <style>
 .block-container{padding-top:1.2rem}
