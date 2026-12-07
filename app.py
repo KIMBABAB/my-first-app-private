@@ -9,6 +9,7 @@ import datetime as dt
 import hashlib
 import hmac
 import os
+import re
 import uuid
 
 import streamlit as st
@@ -23,12 +24,74 @@ WEEK = ["월", "화", "수", "목", "금", "토", "일"]
 # ─────────────────────────────────────────────
 # 1. Supabase 연결 (주소와 키는 Secrets에만 보관)
 # ─────────────────────────────────────────────
+def clean_url(raw: str) -> str:
+    """흔한 실수를 자동으로 고쳐요: 앞뒤 빈칸, 끝의 /, 대시보드 주소를 붙여 넣은 경우"""
+    u = raw.strip().strip('"').strip("'").rstrip("/")
+    m = re.search(r"supabase\.com/dashboard/project/([a-z0-9]+)", u)
+    if m:                                   # 브라우저 주소창을 복사한 경우 → API 주소로 바꿈
+        u = f"https://{m.group(1)}.supabase.co"
+    if u and not u.startswith("http"):
+        u = "https://" + u
+    return u
+
+
+def secret(name):
+    try:
+        return str(st.secrets[name]).strip().strip('"').strip("'")
+    except Exception:
+        return ""
+
+
+def setup_error(msg, detail=""):
+    st.error("⚠️ 저장소(Supabase) 연결 설정에 문제가 있어요.")
+    st.markdown(msg)
+    if detail:
+        with st.expander("자세한 오류 (관리자용)"):
+            st.code(detail)
+    st.caption("Streamlit → 내 앱 ⋮ → Settings → Secrets 에서 고친 뒤 Save 하면 1분 뒤 다시 시작돼요.")
+    st.stop()
+
+
 @st.cache_resource
-def get_db():
-    return create_client(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"])
+def get_db(url, key):
+    return create_client(url, key)
 
 
-db = get_db()
+URL, KEY = clean_url(secret("SUPABASE_URL")), secret("SUPABASE_KEY")
+if not URL or not KEY:
+    setup_error("Secrets에 `SUPABASE_URL` 또는 `SUPABASE_KEY` 줄이 없어요. 이름이 대문자로 정확한지, 따옴표가 곧은 따옴표(\")인지 확인해 주세요.")
+if not re.fullmatch(r"https://[a-z0-9]+\.supabase\.co", URL):
+    setup_error(f"`SUPABASE_URL` 모양이 이상해요. `https://영문숫자.supabase.co` 모양이어야 해요.\n\n지금 값의 앞부분: `{URL[:30]}…`")
+def is_public_key(k):
+    if k.startswith("sb_publishable_"):
+        return True
+    try:
+        import base64
+        return k.startswith("eyJ") and '"anon"' in base64.urlsafe_b64decode(k.split(".")[1] + "==").decode("utf-8", "ignore")
+    except Exception:
+        return False
+
+
+if is_public_key(KEY):
+    setup_error("`SUPABASE_KEY`에 **공개용(publishable/anon) 키**가 들어갔어요. **Secret 키**(`sb_secret_…`) 또는 Legacy 탭의 **service_role** 키(`eyJ…`)로 바꿔 주세요.")
+
+try:
+    db = get_db(URL, KEY)
+    db.table("users").select("id").limit(1).execute()      # 실제로 한 번 접속해 보기
+except Exception as e:
+    text = str(e)
+    if "Invalid API key" in text or "401" in text or "JWT" in text or "Invalid" in text:
+        hint = ("`SUPABASE_KEY`가 맞지 않아요. 키를 다시 복사해 붙여 넣어 주세요.\n\n"
+                "새 형식 키(`sb_secret_…`)에서 계속 이 오류가 나면, Supabase → Project Settings → API Keys → "
+                "**Legacy API keys** 탭의 **service_role** 키(`eyJ…`)로 바꿔 보세요.")
+    elif "relation" in text or "does not exist" in text or "PGRST205" in text:
+        hint = "연결은 됐는데 **표(users 등)가 없어요.** Supabase SQL Editor에서 `supabase_setup.sql` 내용을 다시 Run 해 주세요."
+    elif "Name or service not known" in text or "resolve" in text or "ConnectError" in text:
+        hint = "`SUPABASE_URL` 주소로 접속이 안 돼요. Project Settings → Data API → **Project URL**을 다시 복사해 주세요."
+    else:
+        hint = "URL과 키를 다시 한 번 확인해 주세요."
+    get_db.clear()
+    setup_error(hint, f"{type(e).__name__}: {text[:500]}")
 
 
 def rows(table, order="created_at", desc=True, **eq):
