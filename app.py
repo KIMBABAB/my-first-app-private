@@ -27,9 +27,13 @@ WEEK = ["월", "화", "수", "목", "금", "토", "일"]
 def clean_url(raw: str) -> str:
     """흔한 실수를 자동으로 고쳐요: 앞뒤 빈칸, 끝의 /, 대시보드 주소를 붙여 넣은 경우"""
     u = raw.strip().strip('"').strip("'").rstrip("/")
-    m = re.search(r"supabase\.com/dashboard/project/([a-z0-9]+)", u)
+    low = u.lower()
+    m = re.search(r"supabase\.com/dashboard/project/([a-z0-9]+)", low)
     if m:                                   # 브라우저 주소창을 복사한 경우 → API 주소로 바꿈
-        u = f"https://{m.group(1)}.supabase.co"
+        return f"https://{m.group(1)}.supabase.co"
+    m = re.search(r"([a-z0-9]+)\.supabase\.(co|in)", low)
+    if m:                                   # 뒤에 /rest/v1 등이 붙었거나 대문자가 섞인 경우
+        return f"https://{m.group(1)}.supabase.{m.group(2)}"
     if u and not u.startswith("http"):
         u = "https://" + u
     return u
@@ -60,7 +64,9 @@ def get_db(url, key):
 URL, KEY = clean_url(secret("SUPABASE_URL")), secret("SUPABASE_KEY")
 if not URL or not KEY:
     setup_error("Secrets에 `SUPABASE_URL` 또는 `SUPABASE_KEY` 줄이 없어요. 이름이 대문자로 정확한지, 따옴표가 곧은 따옴표(\")인지 확인해 주세요.")
-if not re.fullmatch(r"https://[a-z0-9]+\.supabase\.co", URL):
+if "여기에" in URL or "xxxx" in URL:
+    setup_error("`SUPABASE_URL`에 **예시 글자가 그대로** 들어 있어요. Supabase → Project Settings → Data API → **Project URL**을 복사해서 바꿔 넣어 주세요.")
+if not re.fullmatch(r"https://[a-z0-9]+\.supabase\.(co|in)", URL):
     setup_error(f"`SUPABASE_URL` 모양이 이상해요. `https://영문숫자.supabase.co` 모양이어야 해요.\n\n지금 값의 앞부분: `{URL[:30]}…`")
 def is_public_key(k):
     if k.startswith("sb_publishable_"):
@@ -72,6 +78,8 @@ def is_public_key(k):
         return False
 
 
+if "여기에" in KEY or "xxxx" in KEY:
+    setup_error("`SUPABASE_KEY`에 **예시 글자가 그대로** 들어 있어요. Supabase → Project Settings → API Keys의 **Secret 키**로 바꿔 넣어 주세요.")
 if is_public_key(KEY):
     setup_error("`SUPABASE_KEY`에 **공개용(publishable/anon) 키**가 들어갔어요. **Secret 키**(`sb_secret_…`) 또는 Legacy 탭의 **service_role** 키(`eyJ…`)로 바꿔 주세요.")
 
