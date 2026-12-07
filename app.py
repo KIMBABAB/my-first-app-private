@@ -1,5 +1,5 @@
 """
-나의 공유 공간 (Streamlit + Supabase)
+YUNANTAE (Streamlit + Supabase)
 - 로그인: 관리자(Secrets) / 회원(가입 신청 → 관리자 승인)
 - 메뉴: 공유 달력, 사진첩, Q&A, (관리자) 회원 관리
 - 자료는 Supabase(무료 DB + 파일 저장소)에 저장돼서 앱이 재시작돼도 사라지지 않아요.
@@ -16,11 +16,27 @@ import uuid
 import streamlit as st
 from supabase import create_client
 
-st.set_page_config(page_title="나의 공유 공간", page_icon="📅", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="YUNANTAE", page_icon="🎄", layout="wide", initial_sidebar_state="collapsed")
 
 KST = dt.timezone(dt.timedelta(hours=9))
 WEEK = ["월", "화", "수", "목", "금", "토", "일"]
 WEEK_SUN = ["일", "월", "화", "수", "목", "금", "토"]
+
+
+APP_NAME = "YUNANTAE"
+LETTER_COLORS = ["#ff4d6d", "#ff9f1c", "#ffd166", "#06d6a0", "#118ab2", "#7b61ff", "#ef476f", "#2ec4b6"]
+LETTER_COLORS_ON_WHITE = ["#e63956", "#f08700", "#e0a800", "#05a87e", "#0f7aa3", "#6a4cf0", "#d9365e", "#16a89c"]  # 흰 바탕용(조금 진하게)
+
+
+def rainbow(text=APP_NAME, size=46, shadow=True, center=False):
+    """글자마다 다른 색으로 칠한 제목 HTML"""
+    sh = "text-shadow:0 2px 0 rgba(0,0,0,.25),0 0 14px rgba(255,255,255,.25);" if shadow else ""
+    spans = "".join(
+        f'<span style="color:{(LETTER_COLORS if shadow else LETTER_COLORS_ON_WHITE)[i % len(LETTER_COLORS)]} !important">{html.escape(ch)}</span>'
+        for i, ch in enumerate(text))
+    al = "text-align:center;" if center else ""
+    return (f'<div style="{al}font-size:{size}px;font-weight:900;letter-spacing:.06em;line-height:1.1;'
+            f'font-family:\'Arial Black\',\'Segoe UI\',sans-serif;{sh}">{spans}</div>')
 
 
 # ─────────────────────────────────────────────
@@ -208,6 +224,21 @@ def christmas_css(mode="login"):
 .block-container, .block-container p, .block-container label, .block-container span, .block-container h1,
 .block-container h2, .block-container h3, .block-container li{color:#14212e}
 @media (max-width:640px){.block-container{margin:0;padding:14px 10px 20px;border-radius:0}}
+.block-container{color-scheme:light}
+.block-container input,.block-container textarea,.block-container [data-baseweb="select"]>div,
+.block-container [data-baseweb="input"],.block-container [data-baseweb="textarea"],.block-container [data-baseweb="base-input"]{
+  background:#fff !important;color:#14212e !important}
+.block-container [data-testid="stExpander"] details,.block-container [data-testid="stVerticalBlockBorderWrapper"]{
+  background:#fff;border-color:#d5dde6 !important}
+.block-container [data-testid="stExpander"] summary{background:#f4f7fb;color:#14212e}
+.block-container button[kind="secondary"],.block-container [data-testid="stBaseButton-secondary"],
+.block-container [data-testid="stBaseButton-secondaryFormSubmit"]{background:#fff;color:#14212e;border-color:#c5d0dc}
+.block-container [data-testid="stSegmentedControl"] button{background:#fff;color:#14212e;border-color:#c5d0dc}
+.block-container [data-testid="stSegmentedControl"] button[aria-checked="true"],
+.block-container [data-testid="stSegmentedControl"] button[kind="segmented_controlActive"]{background:#c8102e;color:#fff;border-color:#c8102e}
+.block-container [data-testid="stFileUploaderDropzone"]{background:#f4f7fb;color:#14212e}
+.block-container [data-testid="stForm"]{background:#fff;border-color:#d5dde6}
+.block-container code{background:#eef2f7;color:#14212e}
 """
     return "<style>" + bg + card + "</style>"
 
@@ -217,7 +248,7 @@ def christmas_css(mode="login"):
 # ─────────────────────────────────────────────
 def login_page():
     st.markdown(christmas_css(), unsafe_allow_html=True)
-    st.title("🎄 나의 공유 공간")
+    st.markdown("<div style='text-align:center;margin-bottom:6px'>🎄</div>" + rainbow(size=50, center=True), unsafe_allow_html=True)
     st.caption("Merry Christmas! 관리자가 승인한 사람만 들어올 수 있어요.")
 
     fails = st.session_state.get("fails", 0)
@@ -297,7 +328,6 @@ CAL_CSS = """
   background:#dbe8ff;color:#123;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mcal .more{font-size:11px;color:#666}
 @media (max-width:640px){.mcal td{height:64px;padding:2px 3px}.mcal .ev{font-size:10px;padding:0 2px}.mcal .dn{font-size:12px}}
-@media (prefers-color-scheme:dark){.mcal td{background:#1c2733}.mcal th{color:#aaa}.mcal .ev{background:#24456e;color:#fff}}
 </style>
 """
 
@@ -548,7 +578,9 @@ st.markdown("""
 div[data-testid="stSegmentedControl"] button{min-height:44px;font-size:15px}
 </style>""", unsafe_allow_html=True)
 top_l, top_r = st.columns([4, 1], vertical_alignment="center")
-top_l.markdown(f"**🎄 나의 공유 공간** · 👋 {me['name']}님")
+top_l.markdown(
+    f"<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap'>{rainbow(size=30, shadow=False)}"
+    f"<span style='color:#14212e'>👋 {html.escape(me['name'])}님</span></div>", unsafe_allow_html=True)
 if top_r.button("로그아웃", use_container_width=True):
     st.session_state.clear(); st.rerun()
 
