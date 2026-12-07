@@ -504,10 +504,70 @@ def login_page():
 # ─────────────────────────────────────────────
 # 4-0. 홈 (메인 화면): 다가오는 일정 + 최근 공지
 # ─────────────────────────────────────────────
+CITIES = {  # 이름: (위도, 경도) — 필요하면 여기에 도시를 더 넣으면 돼요
+    "서울": (37.57, 126.98), "인천": (37.46, 126.71), "수원": (37.26, 127.03), "춘천": (37.88, 127.73),
+    "대전": (36.35, 127.38), "청주": (36.64, 127.49), "대구": (35.87, 128.60), "포항": (36.02, 129.34),
+    "부산": (35.18, 129.08), "울산": (35.54, 129.31), "광주": (35.16, 126.85), "전주": (35.82, 127.15),
+    "강릉": (37.75, 128.90), "제주": (33.50, 126.53),
+}
+# WMO 날씨 코드 → (아이콘, 설명)
+WMO = {0: ("☀️", "맑음"), 1: ("🌤", "대체로 맑음"), 2: ("⛅", "구름 조금"), 3: ("☁️", "흐림"),
+       45: ("🌫", "안개"), 48: ("🌫", "안개"), 51: ("🌦", "이슬비"), 53: ("🌦", "이슬비"), 55: ("🌦", "이슬비"),
+       56: ("🌧", "어는 비"), 57: ("🌧", "어는 비"), 61: ("🌧", "약한 비"), 63: ("🌧", "비"), 65: ("🌧", "강한 비"),
+       66: ("🌧", "어는 비"), 67: ("🌧", "어는 비"), 71: ("🌨", "약한 눈"), 73: ("🌨", "눈"), 75: ("❄️", "많은 눈"),
+       77: ("🌨", "싸락눈"), 80: ("🌦", "소나기"), 81: ("🌦", "소나기"), 82: ("⛈", "강한 소나기"),
+       85: ("🌨", "눈 소나기"), 86: ("🌨", "눈 소나기"), 95: ("⛈", "뇌우"), 96: ("⛈", "뇌우·우박"), 99: ("⛈", "뇌우·우박")}
+
+
+@st.cache_data(ttl=1800, show_spinner=False)   # 30분마다 새로 가져와요
+def weekly_weather(lat, lon):
+    """Open-Meteo(무료, 키 없음)에서 7일 예보를 가져와요"""
+    import json
+    import urllib.request
+    url = ("https://api.open-meteo.com/v1/forecast?"
+           f"latitude={lat}&longitude={lon}&timezone=Asia%2FSeoul&forecast_days=7"
+           "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max")
+    with urllib.request.urlopen(url, timeout=8) as r:
+        return json.loads(r.read().decode())["daily"]
+
+
+def weather_block():
+    head, pick = st.columns([3, 1], vertical_alignment="bottom")
+    head.subheader("🌤 주간 날씨")
+    city = pick.selectbox("지역", list(CITIES), key="wx_city", label_visibility="collapsed")
+    try:
+        d = weekly_weather(*CITIES[city])
+    except Exception:
+        st.caption("날씨 정보를 잠시 불러오지 못했어요. 조금 뒤 새로고침해 주세요.")
+        return
+    cards = ""
+    for i, day in enumerate(d["time"]):
+        dd = dt.date.fromisoformat(day)
+        icon, desc = WMO.get(d["weather_code"][i], ("🌡", "-"))
+        wd = WEEK[dd.weekday()]
+        label = "오늘" if i == 0 else f"{dd.month}/{dd.day} ({wd})"
+        wcol = "#e0245e" if wd == "일" else ("#1d6fd8" if wd == "토" else "#14212e")
+        hi, lo = round(d["temperature_2m_max"][i]), round(d["temperature_2m_min"][i])
+        rain = d["precipitation_probability_max"][i]
+        rain_txt = f"<div style='font-size:12px;color:#1d6fd8'>☔ {rain}%</div>" if rain else "<div style='font-size:12px'>&nbsp;</div>"
+        bg = "#fff4f4" if i == 0 else "#f4f7fb"
+        cards += (f"<div style='flex:1 0 88px;background:{bg};border:1px solid #d5dde6;border-radius:12px;padding:8px 4px;text-align:center'>"
+                  f"<div style='font-size:13px;font-weight:700;color:{wcol}'>{label}</div>"
+                  f"<div style='font-size:30px;line-height:1.3'>{icon}</div>"
+                  f"<div style='font-size:12px;color:#5a6b7d'>{desc}</div>"
+                  f"<div style='font-size:14px;margin-top:2px'><b style='color:#c8102e'>{hi}°</b> / "
+                  f"<span style='color:#1d6fd8'>{lo}°</span></div>{rain_txt}</div>")
+    st.markdown(f"<div style='display:flex;gap:8px;overflow-x:auto;padding-bottom:4px'>{cards}</div>",
+                unsafe_allow_html=True)
+    st.caption("최고 / 최저 기온 · ☔ 비·눈 올 확률 · 자료: Open-Meteo (30분마다 갱신)")
+
+
 def home_page(me):
     today = dt.datetime.now(KST).date()
     st.markdown(f"### 👋 {html.escape(me['name'])}님, 반가워요!  <span style='font-size:15px;color:#5a6b7d'>"
                 f"오늘은 {today.month}월 {today.day}일 ({WEEK[today.weekday()]})</span>", unsafe_allow_html=True)
+    weather_block()
+    st.write("")
 
     left, right = st.columns([3, 2])
     with left:
