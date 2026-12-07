@@ -2,6 +2,7 @@
 YUNANTAE (Streamlit + Supabase)
 - 로그인: 관리자(Secrets) / 회원(가입 신청 → 관리자 승인)
 - 메뉴: 홈, 공지사항, 공유 달력, 사진첩(댓글), Q&A, (관리자) 회원 관리
+- 🔔 알림: 누가 글·댓글을 쓰면 다른 회원 화면에 알림(팝업 + 종 모양 숫자)이 떠요 (notifications 표)
 - 자동 로그인: '로그인 상태 유지'를 켜면 30일 동안 다시 로그인하지 않아도 돼요 (브라우저 쿠키 + login_tokens 표)
 - 자료는 Supabase(무료 DB + 파일 저장소)에 저장돼서 앱이 재시작돼도 사라지지 않아요.
 """
@@ -296,6 +297,91 @@ def can_edit(me, row=None):
 
 
 # ─────────────────────────────────────────────
+# 2-3. 🔔 알림
+#   - 누가 공지·일정·사진·댓글·질문·답변을 쓰면 notifications 표에 한 줄 남겨요.
+#   - 로그인해 있는 다른 사람 화면은 30초마다 새 알림을 확인해서 팝업(토스트)으로 보여 줘요.
+#   - 상단 🔔 버튼에 '안 읽은 알림' 숫자가 뜨고, 누르면 목록 → 눌러서 그 메뉴로 바로 이동.
+#   - 어디까지 읽었는지는 사람마다 notif_seen 표에 저장해요 (다른 기기에서도 이어져요).
+#   - 표가 없으면 알림만 조용히 꺼지고 나머지 기능은 그대로 돼요.
+# ─────────────────────────────────────────────
+NOTIF_CHECK_SEC = 30      # 몇 초마다 새 알림을 확인할지
+NOTIF_KEEP_DAYS = 30      # 오래된 알림은 자동 정리
+
+
+def notify(me, menu, msg):
+    """알림 한 줄 남기기 (실패해도 글쓰기는 그대로 돼요)"""
+    try:
+        db.table("notifications").insert({"menu": menu, "message": msg[:120], "author": me["name"],
+                                          "author_id": me["username"]}).execute()
+        if secrets.randbelow(20) == 0:   # 가끔 한 번씩 오래된 알림 청소
+            old = (_now_utc() - dt.timedelta(days=NOTIF_KEEP_DAYS)).isoformat()
+            db.table("notifications").delete().lt("created_at", old).execute()
+    except Exception:
+        pass
+
+
+def _short(text, n=30):
+    text = " ".join((text or "").split())
+    return text[:n] + ("…" if len(text) > n else "")
+
+
+def _seen_id(username):
+    r = db.table("notif_seen").select("last_id").eq("username", username).limit(1).execute().data or []
+    return r[0]["last_id"] if r else 0
+
+
+def _mark_seen(username, last_id):
+    db.table("notif_seen").upsert({"username": username, "last_id": last_id,
+                                   "updated_at": _now_utc().isoformat()}).execute()
+
+
+def _tab_title(n):
+    """브라우저 탭 제목에 안 읽은 개수 표시: (3) YUNANTAE"""
+    title = f"({n}) {APP_NAME}" if n else APP_NAME
+    _run_js(f"""<script>try{{window.parent.document.title={title!r};}}catch(e){{}}</script>""")
+
+
+@st.fragment(run_every=NOTIF_CHECK_SEC)
+def notif_bell(me):
+    """상단 🔔 — 이 부분만 30초마다 다시 그려져서 다른 화면(쓰던 글 등)은 방해하지 않아요"""
+    try:
+        items = (db.table("notifications").select("*").neq("author_id", me["username"])
+                 .order("id", desc=True).limit(30).execute().data or [])
+        seen = _seen_id(me["username"])
+    except Exception:
+        return                              # 표가 아직 없으면 종을 숨겨요
+    unread = [n for n in items if n["id"] > seen]
+    top_id = items[0]["id"] if items else 0
+
+    # 새로 들어온 알림 → 팝업
+    last_toast = st.session_state.get("notif_toast_id")
+    if last_toast is None:                  # 이번 접속 첫 확인: 한꺼번에 띄우지 않고 개수만 알려요
+        if unread:
+            st.toast(f"🔔 안 읽은 알림이 {len(unread)}개 있어요", icon="🔔")
+    else:
+        for n in reversed([n for n in items if n["id"] > last_toast][:3]):
+            st.toast(f"**{n['author']}** · {n['message']}", icon="🔔", duration="long")
+    st.session_state["notif_toast_id"] = top_id
+    _tab_title(len(unread))
+
+    label = f"🔔 {len(unread)}" if unread else "🔔"
+    with st.popover(label, width="stretch", help="새 글·댓글 알림", key="notif_pop"):
+        if not items:
+            st.caption("아직 알림이 없어요.")
+        else:
+            if unread and st.button("✔ 모두 읽음", key="notif_all", width="stretch"):
+                _mark_seen(me["username"], top_id); st.rerun()
+            for n in items[:15]:
+                when = dt.datetime.fromisoformat(n["created_at"].replace("Z", "+00:00")).astimezone(KST)
+                dot = "🔴 " if n["id"] > seen else ""
+                if st.button(f"{dot}{n['author']} · {n['message']}  ({when:%m/%d %H:%M})",
+                             key=f"nt{n['id']}", type="tertiary"):
+                    _mark_seen(me["username"], top_id)      # 목록을 확인했으니 모두 읽음으로
+                    st.session_state["goto_menu"] = n.get("menu")
+                    st.rerun(scope="app")
+
+
+# ─────────────────────────────────────────────
 # 3-0. 크리스마스 배경 (로그인 화면 전용) — 그림은 모두 코드로 그려서 외부 파일이 필요 없어요
 # ─────────────────────────────────────────────
 def _tree(x, base, w, h, c="#0f3d2a"):
@@ -511,6 +597,7 @@ def login_page():
 # ─────────────────────────────────────────────
 # 4-0. 홈 (메인 화면): 다가오는 일정 + 최근 공지
 # ─────────────────────────────────────────────
+WEATHER_CITY = "인천"   # 홈 날씨 지역 (2026-12-07 인천으로 고정). 바꾸려면 아래 CITIES 안의 이름으로 바꾸면 돼요
 CITIES = {  # 이름: (위도, 경도) — 필요하면 여기에 도시를 더 넣으면 돼요
     "서울": (37.57, 126.98), "인천": (37.46, 126.71), "수원": (37.26, 127.03), "춘천": (37.88, 127.73),
     "대전": (36.35, 127.38), "청주": (36.64, 127.49), "대구": (35.87, 128.60), "포항": (36.02, 129.34),
@@ -539,9 +626,8 @@ def weekly_weather(lat, lon):
 
 
 def weather_block():
-    head, pick = st.columns([3, 1], vertical_alignment="bottom")
-    head.subheader("🌤 주간 날씨")
-    city = pick.selectbox("지역", list(CITIES), key="wx_city", label_visibility="collapsed")
+    city = WEATHER_CITY
+    st.subheader(f"🌤 {city} 주간 날씨")
     try:
         d = weekly_weather(*CITIES[city])
     except Exception:
@@ -811,6 +897,7 @@ def calendar_page(me):
                         "title": title.strip(), "memo": memo.strip(),
                         "author": me["name"], "author_id": me["username"]}).execute()
                     st.session_state.cal_month = d.replace(day=1)
+                    notify(me, "📅 달력", f"새 일정 {d.month}/{d.day}: {_short(title)}")
                     st.success("저장했어요."); st.rerun()
                 else:
                     st.error("제목을 적어 주세요.")
@@ -832,6 +919,7 @@ def notice_page(me):
                         db.table("notices").insert({"title": title.strip(), "body": body.strip(),
                                                     "pinned": pinned, "author": me["name"],
                                                     "author_id": me["username"]}).execute()
+                        notify(me, "📢 공지사항", f"새 공지: {_short(title)}")
                         st.success("공지를 올렸어요."); st.rerun()
                     else:
                         st.error("제목을 적어 주세요.")
@@ -911,6 +999,7 @@ def photos_page(me):
                 db.storage.from_("photos").upload(path=path, file=f.getvalue(),
                                                   file_options={"content-type": f.type or "image/jpeg"})
                 db.table("photos").insert({"path": path, "caption": cap.strip(), "author": me["name"], "author_id": me["username"]}).execute()
+            notify(me, "🖼 사진첩", f"사진 {len(files)}장을 올렸어요" + (f": {_short(cap)}" if cap.strip() else ""))
             st.success(f"{len(files)}장을 올렸어요."); st.rerun()
 
     pics = rows("photos")
@@ -974,6 +1063,7 @@ def photo_comments(me, p, cs):
             if st.form_submit_button("등록") and txt.strip():
                 db.table("photo_comments").insert({"photo_id": p["id"], "body": txt.strip()[:500],
                                                    "author": me["name"], "author_id": me["username"]}).execute()
+                notify(me, "🖼 사진첩", f"사진에 댓글: {_short(txt)}")
                 st.rerun()
 
 
@@ -989,6 +1079,7 @@ def qna_page(me):
             if st.form_submit_button("올리기", type="primary") and title.strip():
                 db.table("questions").insert({"title": title.strip(), "body": body.strip(),
                                               "author": me["name"], "author_id": me["username"]}).execute()
+                notify(me, "💬 Q&A", f"새 질문: {_short(title)}")
                 st.rerun()
 
     for q in rows("questions"):
@@ -1013,6 +1104,7 @@ def qna_page(me):
                 if st.form_submit_button("답변 올리기") and txt.strip():
                     db.table("answers").insert({"question_id": q["id"], "body": txt.strip(),
                                                 "author": me["name"], "author_id": me["username"]}).execute()
+                    notify(me, "💬 Q&A", f"'{_short(q['title'], 15)}'에 답변: {_short(txt)}")
                     st.rerun()
 
 
@@ -1079,15 +1171,20 @@ st.markdown("""
 .block-container{padding-top:1.2rem}
 div[data-testid="stSegmentedControl"] button{min-height:44px;font-size:15px}
 </style>""", unsafe_allow_html=True)
-top_l, top_r = st.columns([4, 1], vertical_alignment="center")
+top_l, top_b, top_r = st.columns([4, 1, 1], vertical_alignment="center")
 top_l.markdown(
     f"<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap'>{rainbow(size=30, shadow=False)}"
     f"<span style='color:#14212e'>👋 {html.escape(me['name'])}님</span></div>", unsafe_allow_html=True)
 if top_r.button("로그아웃", width="stretch", help="이 기기의 자동 로그인도 함께 풀려요"):
     logout()
+with top_b:
+    notif_bell(me)
 
 menu_list = ["🏠 홈", "📢 공지사항", "📅 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
-menu = st.segmented_control("메뉴", menu_list, default=menu_list[0], required=True,
+goto = st.session_state.pop("goto_menu", None)      # 🔔 알림을 눌렀을 때 그 메뉴로 이동
+if goto in menu_list:
+    st.session_state["menu"] = goto
+menu = st.segmented_control("메뉴", menu_list, default=None if "menu" in st.session_state else menu_list[0], required=True,
                             key="menu", label_visibility="collapsed", width="stretch")
 menu = menu or menu_list[0]
 st.divider()
