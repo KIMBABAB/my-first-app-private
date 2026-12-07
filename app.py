@@ -1,44 +1,335 @@
+"""
+나의 공유 공간 (Streamlit + Supabase)
+- 로그인: 관리자(Secrets) / 회원(가입 신청 → 관리자 승인)
+- 메뉴: 공유 달력, 사진첩, Q&A, (관리자) 회원 관리
+- 자료는 Supabase(무료 DB + 파일 저장소)에 저장돼서 앱이 재시작돼도 사라지지 않아요.
+"""
+import calendar
 import datetime as dt
+import hashlib
+import hmac
+import os
+import uuid
 
 import streamlit as st
+from supabase import create_client
 
-# 1) 화면 기본 설정 (브라우저 탭 이름, 아이콘)
-st.set_page_config(page_title="나의 첫 웹앱", page_icon="🌱")
+st.set_page_config(page_title="나의 공유 공간", page_icon="📅", layout="wide")
 
-# ---- 비밀번호 잠금 ----
-# 비밀번호는 코드에 쓰지 않고, Streamlit 설정의 Secrets 칸에 적어 둬요.
-#   예)  app_password = "내비밀번호"
-if not st.session_state.get("ok"):
-    pw = st.text_input("🔒 비밀번호", type="password")
-    if pw and pw == st.secrets.get("app_password", ""):
-        st.session_state["ok"] = True
-        st.rerun()
-    elif pw:
-        st.error("비밀번호가 틀렸어요.")
-    st.stop()   # 비밀번호가 맞기 전에는 아래 화면을 보여 주지 않아요
+KST = dt.timezone(dt.timedelta(hours=9))
+WEEK = ["월", "화", "수", "목", "금", "토", "일"]
 
-st.title("🌱 나의 첫 웹앱")
-st.write("내 PC가 꺼져 있어도 열리는 연습용 앱이에요.")
 
-# 2) 탭 두 개 만들기
-tab1, tab2 = st.tabs(["🧾 부가세 계산기", "📅 D-day 계산기"])
+# ─────────────────────────────────────────────
+# 1. Supabase 연결 (주소와 키는 Secrets에만 보관)
+# ─────────────────────────────────────────────
+@st.cache_resource
+def get_db():
+    return create_client(st.secrets["SUPABASE_URL"], st.secrets["SUPABASE_KEY"])
 
-# ---- 탭 1: 부가세 계산기 ----
-with tab1:
-    total = st.number_input("합계 금액(부가세 포함, 원)", min_value=0, step=1000, value=110000)
-    supply = round(total / 1.1)   # 공급가액
-    vat = total - supply          # 부가세
-    col1, col2 = st.columns(2)
-    col1.metric("공급가액", f"{supply:,}원")
-    col2.metric("부가세", f"{vat:,}원")
 
-# ---- 탭 2: D-day 계산기 ----
-with tab2:
-    target = st.date_input("목표 날짜", value=dt.date.today() + dt.timedelta(days=30))
-    days = (target - dt.date.today()).days
-    if days > 0:
-        st.success(f"D-{days} : {days}일 남았어요.")
-    elif days == 0:
-        st.success("D-day : 바로 오늘이에요!")
-    else:
-        st.info(f"D+{-days} : {-days}일 지났어요.")
+db = get_db()
+
+
+def rows(table, order="created_at", desc=True, **eq):
+    q = db.table(table).select("*")
+    for k, v in eq.items():
+        q = q.eq(k, v)
+    return q.order(order, desc=desc).execute().data or []
+
+
+# ─────────────────────────────────────────────
+# 2. 비밀번호 암호화 (원래 비밀번호는 저장하지 않아요)
+# ─────────────────────────────────────────────
+def hash_pw(pw: str) -> str:
+    salt = os.urandom(16)
+    h = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 200_000)
+    return salt.hex() + ":" + h.hex()
+
+
+def check_pw(pw: str, stored: str) -> bool:
+    try:
+        salt_hex, h_hex = stored.split(":")
+        h = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt_hex), 200_000)
+        return hmac.compare_digest(h.hex(), h_hex)
+    except Exception:
+        return False
+
+
+# ─────────────────────────────────────────────
+# 3. 로그인 화면
+# ─────────────────────────────────────────────
+def login_page():
+    st.title("🔒 나의 공유 공간")
+    st.caption("관리자가 승인한 사람만 들어올 수 있어요.")
+
+    fails = st.session_state.get("fails", 0)
+    locked_until = st.session_state.get("locked_until")
+    if locked_until and dt.datetime.now() < locked_until:
+        st.error("비밀번호를 5번 틀려서 1분 동안 잠겼어요. 잠시 뒤 다시 해 주세요.")
+        return
+
+    tab_login, tab_join = st.tabs(["로그인", "가입 신청"])
+
+    with tab_login:
+        with st.form("login"):
+            uid = st.text_input("아이디")
+            pw = st.text_input("비밀번호", type="password")
+            ok = st.form_submit_button("로그인", type="primary")
+        if ok:
+            user = None
+            if uid == st.secrets["ADMIN_ID"] and hmac.compare_digest(pw, st.secrets["ADMIN_PASSWORD"]):
+                user = {"username": uid, "name": "관리자", "admin": True}
+            else:
+                found = rows("users", username=uid)
+                if found and check_pw(pw, found[0]["pw_hash"]):
+                    if found[0]["status"] == "approved":
+                        user = {"username": uid, "name": found[0]["name"], "admin": False}
+                    elif found[0]["status"] == "pending":
+                        st.warning("아직 관리자 승인 전이에요. 승인되면 로그인할 수 있어요.")
+                        return
+                    else:
+                        st.error("사용이 중지된 계정이에요. 관리자에게 문의해 주세요.")
+                        return
+            if user:
+                st.session_state.update(user=user, fails=0)
+                st.rerun()
+            else:
+                fails += 1
+                st.session_state["fails"] = fails
+                if fails >= 5:
+                    st.session_state["locked_until"] = dt.datetime.now() + dt.timedelta(seconds=60)
+                    st.session_state["fails"] = 0
+                st.error(f"아이디 또는 비밀번호가 틀렸어요. ({fails}/5)")
+
+    with tab_join:
+        with st.form("join", clear_on_submit=True):
+            nuid = st.text_input("사용할 아이디 (영문·숫자)")
+            nname = st.text_input("이름 (다른 사람에게 보이는 이름)")
+            npw = st.text_input("비밀번호 (8자 이상)", type="password")
+            npw2 = st.text_input("비밀번호 확인", type="password")
+            sent = st.form_submit_button("가입 신청", type="primary")
+        if sent:
+            if not (nuid.isalnum() and nuid.isascii()):
+                st.error("아이디는 영문과 숫자만 쓸 수 있어요.")
+            elif nuid == st.secrets["ADMIN_ID"] or rows("users", username=nuid):
+                st.error("이미 있는 아이디예요.")
+            elif not nname.strip():
+                st.error("이름을 적어 주세요.")
+            elif len(npw) < 8 or npw != npw2:
+                st.error("비밀번호는 8자 이상, 두 칸이 같아야 해요.")
+            else:
+                db.table("users").insert({"username": nuid, "name": nname.strip(),
+                                          "pw_hash": hash_pw(npw), "status": "pending"}).execute()
+                st.success("가입 신청을 보냈어요. 관리자가 승인하면 로그인할 수 있어요.")
+
+
+# ─────────────────────────────────────────────
+# 4. 공유 달력
+# ─────────────────────────────────────────────
+def calendar_page(me):
+    st.header("📅 공유 달력")
+    today = dt.datetime.now(KST).date()
+    if "cal_month" not in st.session_state:
+        st.session_state.cal_month = today.replace(day=1)
+    m = st.session_state.cal_month
+
+    c1, c2, c3, c4 = st.columns([1, 1, 1, 5])
+    if c1.button("◀ 이전 달"):
+        st.session_state.cal_month = (m - dt.timedelta(days=1)).replace(day=1); st.rerun()
+    if c2.button("오늘"):
+        st.session_state.cal_month = today.replace(day=1); st.rerun()
+    if c3.button("다음 달 ▶"):
+        st.session_state.cal_month = (m + dt.timedelta(days=32)).replace(day=1); st.rerun()
+    c4.subheader(f"{m.year}년 {m.month}월")
+
+    last = calendar.monthrange(m.year, m.month)[1]
+    evs = (db.table("events").select("*")
+           .gte("ev_date", m.isoformat()).lte("ev_date", m.replace(day=last).isoformat())
+           .order("ev_time").execute().data or [])
+    by_day = {}
+    for e in evs:
+        by_day.setdefault(e["ev_date"], []).append(e)
+
+    # 달력 표 (월요일 시작)
+    head = st.columns(7)
+    for i, w in enumerate(WEEK):
+        head[i].markdown(f"**{w}**")
+    for week in calendar.Calendar(firstweekday=0).monthdatescalendar(m.year, m.month):
+        cols = st.columns(7)
+        for i, d in enumerate(week):
+            box = cols[i].container(border=True)
+            if d.month != m.month:
+                box.caption(str(d.day))
+                continue
+            mark = "🔵 " if d == today else ""
+            box.markdown(f"{mark}**{d.day}**")
+            for e in by_day.get(d.isoformat(), [])[:3]:
+                box.caption(f"{e.get('ev_time') or ''} {e['title']}")
+            more = len(by_day.get(d.isoformat(), [])) - 3
+            if more > 0:
+                box.caption(f"+{more}개 더")
+
+    st.divider()
+    left, right = st.columns(2)
+    with left:
+        pick = st.date_input("날짜를 골라 일정 보기", value=today)
+        day_evs = rows("events", order="ev_time", desc=False, ev_date=pick.isoformat())
+        if not day_evs:
+            st.info("이 날은 일정이 없어요.")
+        for e in day_evs:
+            with st.container(border=True):
+                st.markdown(f"**{e.get('ev_time') or '종일'} · {e['title']}**")
+                if e.get("memo"):
+                    st.write(e["memo"])
+                st.caption(f"{e['author']} 작성")
+                if me["admin"] or e.get("author_id") == me["username"]:
+                    if st.button("삭제", key=f"evdel{e['id']}"):
+                        db.table("events").delete().eq("id", e["id"]).execute(); st.rerun()
+    with right:
+        with st.form("ev_add", clear_on_submit=True):
+            st.markdown("**새 일정 쓰기**")
+            title = st.text_input("제목")
+            d = st.date_input("날짜", value=today)
+            all_day = st.checkbox("종일", value=True)
+            t = st.time_input("시간", value=dt.time(9, 0))
+            memo = st.text_area("메모")
+            if st.form_submit_button("저장", type="primary"):
+                if title.strip():
+                    db.table("events").insert({
+                        "ev_date": d.isoformat(), "ev_time": None if all_day else t.strftime("%H:%M"),
+                        "title": title.strip(), "memo": memo.strip(), "author": me["name"], "author_id": me["username"]}).execute()
+                    st.success("저장했어요."); st.rerun()
+                else:
+                    st.error("제목을 적어 주세요.")
+
+
+# ─────────────────────────────────────────────
+# 5. 사진첩 (파일은 Supabase Storage의 비공개 'photos' 통에 저장)
+# ─────────────────────────────────────────────
+@st.cache_data(ttl=600, show_spinner=False)
+def photo_bytes(path):
+    return db.storage.from_("photos").download(path)
+
+
+def photos_page(me):
+    st.header("🖼 사진첩")
+    with st.form("up", clear_on_submit=True):
+        files = st.file_uploader("사진 고르기 (여러 장 가능)", type=["jpg", "jpeg", "png", "gif", "webp"],
+                                 accept_multiple_files=True)
+        cap = st.text_input("설명 (선택)")
+        if st.form_submit_button("올리기", type="primary") and files:
+            for f in files:
+                ext = f.name.rsplit(".", 1)[-1].lower()
+                path = f"{uuid.uuid4().hex}.{ext}"
+                db.storage.from_("photos").upload(path=path, file=f.getvalue(),
+                                                  file_options={"content-type": f.type or "image/jpeg"})
+                db.table("photos").insert({"path": path, "caption": cap.strip(), "author": me["name"], "author_id": me["username"]}).execute()
+            st.success(f"{len(files)}장을 올렸어요."); st.rerun()
+
+    pics = rows("photos")
+    if not pics:
+        st.info("아직 올린 사진이 없어요.")
+    cols = st.columns(3)
+    for i, p in enumerate(pics):
+        with cols[i % 3].container(border=True):
+            try:
+                st.image(photo_bytes(p["path"]), use_container_width=True)
+            except Exception:
+                st.warning("사진을 불러오지 못했어요.")
+            st.caption(f"{p.get('caption') or ''}  ·  {p['author']}")
+            if me["admin"] or p.get("author_id") == me["username"]:
+                if st.button("삭제", key=f"pdel{p['id']}"):
+                    db.storage.from_("photos").remove([p["path"]])
+                    db.table("photos").delete().eq("id", p["id"]).execute(); st.rerun()
+
+
+# ─────────────────────────────────────────────
+# 6. Q&A 게시판
+# ─────────────────────────────────────────────
+def qna_page(me):
+    st.header("💬 Q&A 게시판")
+    with st.expander("✏️ 질문 올리기"):
+        with st.form("ask", clear_on_submit=True):
+            title = st.text_input("제목")
+            body = st.text_area("내용")
+            if st.form_submit_button("올리기", type="primary") and title.strip():
+                db.table("questions").insert({"title": title.strip(), "body": body.strip(),
+                                              "author": me["name"], "author_id": me["username"]}).execute()
+                st.rerun()
+
+    for q in rows("questions"):
+        tag = "✅ 해결됨" if q["solved"] else "⏳ 답변 대기"
+        with st.expander(f"{tag}  |  {q['title']}  —  {q['author']}"):
+            st.write(q.get("body") or "")
+            mine = me["admin"] or q.get("author_id") == me["username"]
+            if mine:
+                b1, b2, _ = st.columns([1, 1, 4])
+                if b1.button("해결 취소" if q["solved"] else "해결로 표시", key=f"sol{q['id']}"):
+                    db.table("questions").update({"solved": not q["solved"]}).eq("id", q["id"]).execute(); st.rerun()
+                if b2.button("질문 삭제", key=f"qdel{q['id']}"):
+                    db.table("questions").delete().eq("id", q["id"]).execute(); st.rerun()
+            st.markdown("---")
+            for a in rows("answers", desc=False, question_id=q["id"]):
+                st.markdown(f"💬 {a['body']}")
+                st.caption(a["author"])
+            with st.form(f"ans{q['id']}", clear_on_submit=True):
+                txt = st.text_area("답변 쓰기", key=f"ta{q['id']}")
+                if st.form_submit_button("답변 올리기") and txt.strip():
+                    db.table("answers").insert({"question_id": q["id"], "body": txt.strip(),
+                                                "author": me["name"], "author_id": me["username"]}).execute()
+                    st.rerun()
+
+
+# ─────────────────────────────────────────────
+# 7. 회원 관리 (관리자만)
+# ─────────────────────────────────────────────
+def members_page():
+    st.header("👥 회원 관리")
+    users = rows("users")
+    label = {"pending": "⏳ 승인 대기", "approved": "✅ 사용 중", "disabled": "⛔ 사용 중지"}
+    if not users:
+        st.info("아직 가입 신청이 없어요.")
+    for u in users:
+        with st.container(border=True):
+            a, b = st.columns([3, 2])
+            a.markdown(f"**{u['name']}** ({u['username']})  ·  {label.get(u['status'], u['status'])}")
+            with b:
+                c1, c2 = st.columns(2)
+                if u["status"] != "approved" and c1.button("승인", key=f"ok{u['id']}", type="primary"):
+                    db.table("users").update({"status": "approved"}).eq("id", u["id"]).execute(); st.rerun()
+                if u["status"] == "approved" and c1.button("사용 중지", key=f"off{u['id']}"):
+                    db.table("users").update({"status": "disabled"}).eq("id", u["id"]).execute(); st.rerun()
+                if c2.button("삭제", key=f"del{u['id']}"):
+                    db.table("users").delete().eq("id", u["id"]).execute(); st.rerun()
+
+
+# ─────────────────────────────────────────────
+# 8. 화면 시작
+# ─────────────────────────────────────────────
+me = st.session_state.get("user")
+if not me:
+    login_page()
+    st.stop()
+
+# 접속 중에 사용 중지·삭제되면 바로 로그아웃
+if not me["admin"]:
+    cur = rows("users", username=me["username"])
+    if not cur or cur[0]["status"] != "approved":
+        st.session_state.clear(); st.rerun()
+
+with st.sidebar:
+    st.markdown(f"### 👋 {me['name']}님")
+    menu_list = ["📅 공유 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
+    menu = st.radio("메뉴", menu_list, label_visibility="collapsed")
+    if st.button("로그아웃"):
+        st.session_state.clear(); st.rerun()
+
+if menu.startswith("📅"):
+    calendar_page(me)
+elif menu.startswith("🖼"):
+    photos_page(me)
+elif menu.startswith("💬"):
+    qna_page(me)
+else:
+    members_page()
