@@ -731,7 +731,7 @@ def weather_block():
 
 def home_page(me):
     today = dt.datetime.now(KST).date()
-    st.markdown(f"<div style='font-size:16px;font-weight:600;color:#14212e;margin:2px 0 6px'>👋 {html.escape(me['name'])}님, 반가워요! "
+    st.markdown(f"<div style='font-size:16px;font-weight:600;color:#14212e;margin:-8px 0 2px'>👋 {html.escape(me['name'])}님, 반가워요! "
                 f"<span style='font-size:13px;font-weight:400;color:#5a6b7d'>오늘은 {today.month}월 {today.day}일 "
                 f"({WEEK[today.weekday()]})</span></div>", unsafe_allow_html=True)
     weather_block()
@@ -1547,7 +1547,7 @@ if st.session_state.get("_last_menu") != menu:      # 메뉴를 새로 누르면
     if not goto:
         st.session_state.update(notice_id=None, notice_mode=None, album=None)
     st.session_state["_last_menu"] = menu
-st.divider()
+# 메뉴 아래 구분선은 없앴어요 (메뉴와 내용 사이 공백을 최소로)
 
 try:
     if menu.startswith("🏠"):
