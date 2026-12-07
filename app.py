@@ -1308,10 +1308,11 @@ div[data-testid="stSegmentedControl"] button{min-height:44px;font-size:15px}
 with st.container(horizontal=True, wrap=False, vertical_alignment="center", gap="small"):
     st.markdown(f"<div style='white-space:nowrap'>{rainbow(size=28, shadow=False)}</div>",
                 unsafe_allow_html=True, width="stretch")
-    notif_bell(me)
-    if st.button("로그아웃", type="tertiary", key="logout_btn",
-                 help=f"{me['name']}님 로그아웃 · 이 기기의 자동 로그인도 함께 풀려요"):
-        logout()
+    with st.container(horizontal=True, wrap=False, width="content", vertical_alignment="center", gap="small"):
+        notif_bell(me)                      # 🔔과 로그아웃을 오른쪽 끝에 붙여서 묶어요
+        if st.button("로그아웃", type="tertiary", key="logout_btn",
+                     help=f"{me['name']}님 로그아웃 · 이 기기의 자동 로그인도 함께 풀려요"):
+            logout()
 
 menu_list = ["🏠 홈", "📢 공지사항", "📅 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
 goto = st.session_state.pop("goto_menu", None)      # 🔔 알림을 눌렀을 때 그 메뉴로 이동
