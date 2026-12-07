@@ -381,6 +381,81 @@ def notif_bell(me):
                     st.rerun(scope="app")
 
 
+
+# 2-4. 📣 최근 업데이트 흐르는 띠 (화면 맨 위)
+#   - notifications 표에서 메뉴별 가장 최근 소식 1개씩 → "📢 공지사항: … · 📅 일정: … · 🖼 사진첩: …"
+#   - 글자가 오른쪽→왼쪽으로 계속 흘러가요. 마우스를 올리면(휴대폰은 누르고 있으면) 잠깐 멈춰요.
+#   - 하루 안에 올라온 소식은 빨간 NEW 표시. 1분마다 새로 확인해요.
+# ─────────────────────────────────────────────
+TICKER_CHECK_SEC = 60
+TICKER_DAYS = NOTIF_KEEP_DAYS          # 이 기간 안의 소식만 보여 줘요
+TICKER_ORDER = [("📢 공지사항", "📢 공지사항"), ("📅 달력", "📅 일정"),
+                ("🖼 사진첩", "🖼 사진첩"), ("💬 Q&A", "💬 Q&A")]
+TICKER_CSS = """
+<style>
+.yt-ticker{display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.93);
+  border:1px solid #f1c9cf;border-radius:10px;padding:5px 10px;overflow:hidden;
+  box-shadow:0 1px 4px rgba(0,0,0,.12);margin-bottom:2px}
+.yt-ticker .yt-tk-head{flex:0 0 auto;background:#c8102e;color:#fff;font-weight:700;
+  font-size:12px;border-radius:6px;padding:2px 8px;white-space:nowrap}
+.yt-ticker .yt-tk-win{flex:1 1 auto;overflow:hidden;white-space:nowrap;
+  mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent);
+  -webkit-mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent)}
+.yt-ticker .yt-tk-track{display:inline-block;white-space:nowrap;
+  animation:yt-tk-move var(--yt-tk-dur,30s) linear infinite}
+.yt-ticker:hover .yt-tk-track,.yt-ticker:active .yt-tk-track{animation-play-state:paused}
+.yt-ticker .yt-tk-item{display:inline-block;margin-right:42px;font-size:14px;color:#222}
+.yt-ticker .yt-tk-item b{color:#0f5132}
+.yt-ticker .yt-tk-meta{color:#888;font-size:12px}
+.yt-ticker .yt-tk-new{background:#e63956;color:#fff;font-size:10px;font-weight:700;
+  border-radius:4px;padding:0 4px;margin-left:4px;vertical-align:1px}
+@media (max-width:640px){.yt-ticker .yt-tk-txt{display:none}.yt-ticker .yt-tk-item{font-size:13px}}
+@keyframes yt-tk-move{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+@media (prefers-reduced-motion:reduce){.yt-ticker .yt-tk-track{animation-duration:120s}}
+</style>"""
+
+
+def _ticker_items():
+    """메뉴별 가장 최근 소식 1개씩 (최근 순서)"""
+    since = (_now_utc() - dt.timedelta(days=TICKER_DAYS)).isoformat()
+    data = (db.table("notifications").select("*").gte("created_at", since)
+            .order("id", desc=True).limit(200).execute().data or [])
+    latest = {}
+    for n in data:
+        latest.setdefault(n.get("menu"), n)
+    out = []
+    for menu, label in TICKER_ORDER:
+        n = latest.get(menu)
+        if n:
+            when = dt.datetime.fromisoformat(n["created_at"].replace("Z", "+00:00")).astimezone(KST)
+            out.append((when, label, n))
+    return sorted(out, key=lambda x: x[0], reverse=True)
+
+
+@st.fragment(run_every=TICKER_CHECK_SEC)
+def update_ticker():
+    """화면 맨 위 흐르는 '최근 업데이트' 띠 (표가 없거나 소식이 없으면 조용히 숨김)"""
+    try:
+        items = _ticker_items()
+    except Exception:
+        return
+    if not items:
+        return
+    now = dt.datetime.now(KST)
+    parts = []
+    for when, label, n in items:
+        msg = html.escape(n.get("message") or "")
+        if msg.startswith("새 공지: "):                 # "공지사항: 새 공지: …" → "공지사항: …"
+            msg = msg[len("새 공지: "):]
+        new = "<span class='yt-tk-new'>NEW</span>" if now - when < dt.timedelta(days=1) else ""
+        parts.append(f"<span class='yt-tk-item'><b>{label}</b>: {msg}{new} "
+                     f"<span class='yt-tk-meta'>· {html.escape(n.get('author') or '')} {when:%m/%d %H:%M}</span></span>")
+    one = "".join(parts)
+    dur = max(18, min(90, len(re.sub("<[^>]+>", "", one)) // 3))   # 글이 길수록 천천히
+    st.markdown(TICKER_CSS + f"<div class='yt-ticker'><span class='yt-tk-head'>📣<span class='yt-tk-txt'> 최근 업데이트</span></span>"
+                f"<div class='yt-tk-win'><div class='yt-tk-track' style='--yt-tk-dur:{dur}s'>{one}{one}</div></div></div>",
+                unsafe_allow_html=True)
+
 # ─────────────────────────────────────────────
 # 3-0. 크리스마스 배경 (로그인 화면 전용) — 그림은 모두 코드로 그려서 외부 파일이 필요 없어요
 # ─────────────────────────────────────────────
@@ -1452,6 +1527,7 @@ st.markdown("""
 .block-container{padding-top:1.2rem}
 div[data-testid="stSegmentedControl"] button{min-height:44px;font-size:15px}
 </style>""", unsafe_allow_html=True)
+update_ticker()                         # 📣 맨 위: 최근 업데이트 흐르는 띠
 # 한 줄 가로 배치: 왼쪽 YUNANTAE, 오른쪽 위 작은 🔔·로그아웃 (휴대폰에서도 줄이 나뉘지 않게 wrap=False)
 with st.container(horizontal=True, wrap=False, vertical_alignment="center", gap="small"):
     st.markdown(f"<div style='white-space:nowrap'>{rainbow(size=28, shadow=False)}</div>",
