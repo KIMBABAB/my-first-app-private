@@ -1,7 +1,7 @@
 """
 YUNANTAE (Streamlit + Supabase)
 - 로그인: 관리자(Secrets) / 회원(가입 신청 → 관리자 승인)
-- 메뉴: 홈, 공지사항, 공유 달력, 사진첩(댓글), Q&A, (관리자) 회원 관리
+- 메뉴: 홈, 공지사항, 공유 달력, 사진첩(앨범·댓글), Q&A, (관리자) 회원 관리
 - 🔔 알림: 누가 글·댓글을 쓰면 다른 회원 화면에 알림(팝업 + 종 모양 숫자)이 떠요 (notifications 표)
 - 자동 로그인: '로그인 상태 유지'를 켜면 30일 동안 다시 로그인하지 않아도 돼요 (브라우저 쿠키 + login_tokens 표)
 - 자료는 Supabase(무료 DB + 파일 저장소)에 저장돼서 앱이 재시작돼도 사라지지 않아요.
@@ -365,7 +365,7 @@ def notif_bell(me):
     _tab_title(len(unread))
 
     label = f"🔔 {len(unread)}" if unread else "🔔"
-    with st.popover(label, width="stretch", help="새 글·댓글 알림", key="notif_pop"):
+    with st.popover(label, width="content", help="새 글·댓글 알림", key="notif_pop"):
         if not items:
             st.caption("아직 알림이 없어요.")
         else:
@@ -961,12 +961,13 @@ def photo_filename(p):
     return f"{day}_{cap or p['id']}.{ext}"
 
 
-def zip_download(pics):
-    """전체 사진을 zip 하나로 묶어 내려받기 (누를 때만 묶어서 화면이 느려지지 않게)"""
+def zip_download(pics, tag="전체"):
+    """사진을 zip 하나로 묶어 내려받기 (누를 때만 묶어서 화면이 느려지지 않게)"""
     import io
     import zipfile
+    zkey = f"photo_zip_{tag}"
     c1, c2 = st.columns([1, 2], vertical_alignment="center")
-    if c1.button(f"📦 전체 사진 {len(pics)}장 묶기", width="stretch"):
+    if c1.button(f"📦 사진 {len(pics)}장 묶기", width="stretch", key=f"zipbtn_{tag}"):
         buf, used = io.BytesIO(), set()
         with st.spinner("사진을 묶는 중이에요…"):
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
@@ -979,48 +980,169 @@ def zip_download(pics):
                         z.writestr(name, photo_bytes(p["path"]))
                     except Exception:
                         pass
-        st.session_state["photo_zip"] = buf.getvalue()
-    if st.session_state.get("photo_zip"):
-        c2.download_button("⬇ zip 파일 받기", st.session_state["photo_zip"], type="primary",
-                           file_name=f"YUNANTAE_사진_{dt.datetime.now(KST):%Y%m%d}.zip", mime="application/zip",
-                           on_click="ignore")
+        st.session_state[zkey] = buf.getvalue()
+    if st.session_state.get(zkey):
+        safe = re.sub(r"[^0-9A-Za-z가-힣_-]", "", tag.replace(" ", "_"))[:30] or "앨범"
+        c2.download_button("⬇ zip 파일 받기", st.session_state[zkey], type="primary",
+                           file_name=f"YUNANTAE_{safe}_{dt.datetime.now(KST):%Y%m%d}.zip", mime="application/zip",
+                           on_click="ignore", key=f"zipdl_{tag}")
+
+
+# ── 앨범 ──
+#   albums 표에 앨범을 만들고, photos.album_id로 사진을 앨범에 넣어요.
+#   앨범 없이 예전에 올린 사진은 '📂 미분류'에 모여 보이고, 사진마다 '📁 앨범 이동'으로 옮길 수 있어요.
+#   albums 표가 없으면 예전처럼 앨범 없이 사진첩 한 화면으로 보여요.
+UNSORTED = 0          # '미분류'를 가리키는 번호 (실제 앨범 번호는 1부터)
+
+
+def _albums():
+    try:
+        return rows("albums", order="created_at", desc=False), True
+    except Exception:
+        return [], False
 
 
 def photos_page(me):
-    st.header("🖼 사진첩")
-    with st.form("up", clear_on_submit=True):
-        files = st.file_uploader("사진 고르기 (여러 장 가능)", type=["jpg", "jpeg", "png", "gif", "webp"],
-                                 accept_multiple_files=True)
-        cap = st.text_input("설명 (선택)")
-        if st.form_submit_button("올리기", type="primary") and files:
-            for f in files:
-                ext = f.name.rsplit(".", 1)[-1].lower()
-                path = f"{uuid.uuid4().hex}.{ext}"
-                db.storage.from_("photos").upload(path=path, file=f.getvalue(),
-                                                  file_options={"content-type": f.type or "image/jpeg"})
-                db.table("photos").insert({"path": path, "caption": cap.strip(), "author": me["name"], "author_id": me["username"]}).execute()
-            notify(me, "🖼 사진첩", f"사진 {len(files)}장을 올렸어요" + (f": {_short(cap)}" if cap.strip() else ""))
-            st.success(f"{len(files)}장을 올렸어요."); st.rerun()
-
+    albums, album_ok = _albums()
     pics = rows("photos")
+    if not album_ok:
+        st.header("🖼 사진첩")
+        st.warning("📁 앨범 표(`albums`)가 아직 없어요. Supabase SQL Editor에서 앨범 SQL을 Run 해 주세요. "
+                   "(그동안은 예전처럼 한 화면으로 보여요)")
+        album_photos(me, None, pics, [])
+        return
+
+    cur = st.session_state.get("album")
+    ids = {a["id"] for a in albums}
+    if cur is not None and cur != UNSORTED and cur not in ids:
+        cur = st.session_state["album"] = None            # 지워진 앨범이면 목록으로
+    if cur is None:
+        album_list(me, albums, pics)
+    else:
+        album = next((a for a in albums if a["id"] == cur), None)
+        in_album = [p for p in pics if (p.get("album_id") or UNSORTED) == cur]
+        if cur == UNSORTED and not in_album:               # 미분류를 다 옮겼으면 목록으로
+            st.session_state["album"] = None; st.rerun()
+        album_photos(me, album, in_album, albums)
+
+
+def album_list(me, albums, pics):
+    st.header("🖼 사진첩")
+    with st.expander("➕ 새 앨범 만들기"):
+        with st.form("album_add", clear_on_submit=True):
+            name = st.text_input("앨범 이름", placeholder="예) 2026 크리스마스")
+            desc = st.text_input("설명 (선택)")
+            if st.form_submit_button("만들기", type="primary"):
+                if name.strip():
+                    r = db.table("albums").insert({"name": name.strip()[:40], "description": desc.strip()[:200],
+                                                   "author": me["name"], "author_id": me["username"]}).execute()
+                    notify(me, "🖼 사진첩", f"새 앨범: {_short(name)}")
+                    if r.data:
+                        st.session_state["album"] = r.data[0]["id"]     # 만든 앨범으로 바로 들어가서 업로드
+                    st.rerun()
+                else:
+                    st.error("앨범 이름을 적어 주세요.")
+
+    count = {}
+    for p in pics:
+        count.setdefault(p.get("album_id") or UNSORTED, []).append(p)
+    cards = list(albums)
+    if count.get(UNSORTED):
+        cards.append({"id": UNSORTED, "name": "📂 미분류", "description": "앨범 없이 올린 사진"})
+    if not cards:
+        st.info("아직 앨범이 없어요. 위의 ➕ 새 앨범 만들기로 첫 앨범을 만들어 보세요.")
+        return
+
+    cols = st.columns(3)
+    for i, a in enumerate(cards):
+        ps = count.get(a["id"], [])
+        with cols[i % 3].container(border=True):
+            if ps:
+                try:
+                    st.image(photo_bytes(ps[0]["path"]), width="stretch")   # 가장 최근 사진이 표지
+                except Exception:
+                    st.markdown("<div style='height:120px;display:flex;align-items:center;justify-content:center;"
+                                "font-size:48px'>🖼</div>", unsafe_allow_html=True)
+            else:
+                st.markdown("<div style='height:120px;display:flex;align-items:center;justify-content:center;"
+                            "font-size:48px;background:#f4f7fb;border-radius:8px'>📁</div>", unsafe_allow_html=True)
+            st.markdown(f"**{html.escape(a['name'])}**  ·  사진 {len(ps)}장")
+            if a.get("description"):
+                st.caption(a["description"])
+            if st.button("열기", key=f"alb{a['id']}", width="stretch", type="primary"):
+                st.session_state["album"] = a["id"]; st.rerun()
+
+
+def album_photos(me, album, pics, albums):
+    """앨범 하나의 화면 (album=None이면 미분류, albums=[]이면 앨범 기능 없는 예전 방식)"""
+    if albums or album is not None or st.session_state.get("album") == UNSORTED:
+        top_l, top_r = st.columns([1, 3], vertical_alignment="center")
+        if top_l.button("← 앨범 목록", width="stretch"):
+            st.session_state["album"] = None; st.rerun()
+        title = album["name"] if album else "📂 미분류"
+        top_r.markdown(f"<h3 style='margin:0'>📁 {html.escape(title)}</h3>", unsafe_allow_html=True)
+        if album and album.get("description"):
+            st.caption(album["description"])
+    album_id = album["id"] if album else None
+    tag = album["name"] if album else "미분류"
+
+    if album and can_edit(me, album):
+        with st.expander("⚙️ 앨범 이름 바꾸기 · 삭제"):
+            with st.form(f"alb_edit{album_id}"):
+                nn = st.text_input("앨범 이름", value=album["name"])
+                nd = st.text_input("설명", value=album.get("description") or "")
+                if st.form_submit_button("저장") and nn.strip():
+                    db.table("albums").update({"name": nn.strip()[:40], "description": nd.strip()[:200]}) \
+                        .eq("id", album_id).execute(); st.rerun()
+            st.markdown("**앨범 삭제** — 앨범 안의 사진과 댓글도 모두 지워져요.")
+            sure = st.checkbox(f"사진 {len(pics)}장까지 모두 지우는 것에 동의해요", key=f"albsure{album_id}")
+            if st.button("🗑 앨범 삭제", key=f"albdel{album_id}", disabled=not sure):
+                if pics:
+                    try:
+                        db.storage.from_("photos").remove([p["path"] for p in pics])
+                    except Exception:
+                        pass
+                db.table("albums").delete().eq("id", album_id).execute()   # 사진·댓글도 함께 삭제
+                st.session_state["album"] = None; st.rerun()
+
+    # 업로드: 지금 보고 있는 앨범에 바로 들어가요
+    if album is not None or not albums:
+        with st.form(f"up{album_id}", clear_on_submit=True):
+            files = st.file_uploader(f"'{tag}' 앨범에 사진 올리기 (여러 장 가능)" if album else "사진 고르기 (여러 장 가능)",
+                                     type=["jpg", "jpeg", "png", "gif", "webp"], accept_multiple_files=True)
+            cap = st.text_input("설명 (선택)")
+            if st.form_submit_button("올리기", type="primary") and files:
+                for f in files:
+                    ext = f.name.rsplit(".", 1)[-1].lower()
+                    path = f"{uuid.uuid4().hex}.{ext}"
+                    db.storage.from_("photos").upload(path=path, file=f.getvalue(),
+                                                      file_options={"content-type": f.type or "image/jpeg"})
+                    row = {"path": path, "caption": cap.strip(), "author": me["name"], "author_id": me["username"]}
+                    if album_id:
+                        row["album_id"] = album_id
+                    db.table("photos").insert(row).execute()
+                where = f"'{_short(tag, 15)}' 앨범에 " if album else ""
+                notify(me, "🖼 사진첩", f"{where}사진 {len(files)}장을 올렸어요" + (f": {_short(cap)}" if cap.strip() else ""))
+                st.success(f"{len(files)}장을 올렸어요."); st.rerun()
+    else:
+        st.caption("미분류 사진은 각 사진의 '📁 앨범 이동'으로 원하는 앨범에 옮길 수 있어요. 새 사진은 앨범을 열고 올려 주세요.")
+
     if not pics:
-        st.info("아직 올린 사진이 없어요.")
+        st.info("이 앨범에는 아직 사진이 없어요.")
+        return
 
     # 댓글은 사진마다 따로 부르지 않고 한 번에 불러와서 사진별로 나눠요 (빠름)
     comments, cm_ok = {}, True
-    if pics:
-        try:
-            allc = (db.table("photo_comments").select("*").in_("photo_id", [p["id"] for p in pics])
-                    .order("created_at").execute().data or [])
-            for c in allc:
-                comments.setdefault(c["photo_id"], []).append(c)
-        except Exception:
-            cm_ok = False
-            st.warning("💬 댓글 표(`photo_comments`)가 아직 없어요. Supabase SQL Editor에서 "
-                       "이번 업그레이드 SQL을 Run 해 주세요. (사진은 그대로 볼 수 있어요)")
+    try:
+        allc = (db.table("photo_comments").select("*").in_("photo_id", [p["id"] for p in pics])
+                .order("created_at").execute().data or [])
+        for c in allc:
+            comments.setdefault(c["photo_id"], []).append(c)
+    except Exception:
+        cm_ok = False
+        st.warning("💬 댓글 표(`photo_comments`)가 아직 없어요. (사진은 그대로 볼 수 있어요)")
 
-    if pics:
-        zip_download(pics)
+    zip_download(pics, tag)
 
     cols = st.columns(3)
     for i, p in enumerate(pics):
@@ -1034,11 +1156,22 @@ def photos_page(me):
             cs = comments.get(p["id"], [])
             cnt = f"  ·  💬 {len(cs)}" if cs else ""
             st.caption(f"{p.get('caption') or ''}  ·  {p['author']}{cnt}")
+            b1, b2, b3 = st.columns(3)
             if data:
-                st.download_button("⬇ 다운로드", data, file_name=photo_filename(p), key=f"pdl{p['id']}",
-                                   mime=MIME.get(p["path"].rsplit(".", 1)[-1].lower(), "image/jpeg"))
+                b1.download_button("⬇", data, file_name=photo_filename(p), key=f"pdl{p['id']}", help="다운로드",
+                                   mime=MIME.get(p["path"].rsplit(".", 1)[-1].lower(), "image/jpeg"), width="stretch")
             if can_edit(me, p):
-                if st.button("사진 삭제", key=f"pdel{p['id']}"):
+                if albums:
+                    with b2.popover("📁", help="앨범 이동", width="stretch"):
+                        names = {a["id"]: a["name"] for a in albums}
+                        opts = [a["id"] for a in albums if a["id"] != album_id]
+                        if not opts:
+                            st.caption("옮길 다른 앨범이 없어요.")
+                        else:
+                            to = st.selectbox("어느 앨범으로?", opts, format_func=lambda k: names[k], key=f"mv{p['id']}")
+                            if st.button("이동", key=f"mvb{p['id']}", type="primary"):
+                                db.table("photos").update({"album_id": to}).eq("id", p["id"]).execute(); st.rerun()
+                if b3.button("🗑", key=f"pdel{p['id']}", help="사진 삭제", width="stretch"):
                     db.storage.from_("photos").remove([p["path"]])
                     db.table("photos").delete().eq("id", p["id"]).execute(); st.rerun()   # 댓글도 자동 삭제
             if cm_ok:
@@ -1171,14 +1304,14 @@ st.markdown("""
 .block-container{padding-top:1.2rem}
 div[data-testid="stSegmentedControl"] button{min-height:44px;font-size:15px}
 </style>""", unsafe_allow_html=True)
-top_l, top_b, top_r = st.columns([4, 1, 1], vertical_alignment="center")
-top_l.markdown(
-    f"<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap'>{rainbow(size=30, shadow=False)}"
-    f"<span style='color:#14212e'>👋 {html.escape(me['name'])}님</span></div>", unsafe_allow_html=True)
-if top_r.button("로그아웃", width="stretch", help="이 기기의 자동 로그인도 함께 풀려요"):
-    logout()
-with top_b:
+# 한 줄 가로 배치: 왼쪽 YUNANTAE, 오른쪽 위 작은 🔔·로그아웃 (휴대폰에서도 줄이 나뉘지 않게 wrap=False)
+with st.container(horizontal=True, wrap=False, vertical_alignment="center", gap="small"):
+    st.markdown(f"<div style='white-space:nowrap'>{rainbow(size=28, shadow=False)}</div>",
+                unsafe_allow_html=True, width="stretch")
     notif_bell(me)
+    if st.button("로그아웃", type="tertiary", key="logout_btn",
+                 help=f"{me['name']}님 로그아웃 · 이 기기의 자동 로그인도 함께 풀려요"):
+        logout()
 
 menu_list = ["🏠 홈", "📢 공지사항", "📅 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
 goto = st.session_state.pop("goto_menu", None)      # 🔔 알림을 눌렀을 때 그 메뉴로 이동
