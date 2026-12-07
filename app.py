@@ -244,7 +244,7 @@ def read_cookie():
 def _run_js(js, height=None):
     """작은 창(iframe)에서 브라우저 스크립트를 실행해요. height를 안 주면 보이지 않게 해요."""
     if hasattr(st, "iframe"):
-        st.iframe(js, height=height or 1)            # 새 Streamlit
+        st.iframe(js, height=height or 1, width="stretch" if height else 1)   # 새 Streamlit (보이지 않는 창은 폭도 1px)
     else:
         components.html(js, height=height or 0)      # 예전 Streamlit
 
