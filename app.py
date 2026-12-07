@@ -1,7 +1,8 @@
 """
 YUNANTAE (Streamlit + Supabase)
 - 로그인: 관리자(Secrets) / 회원(가입 신청 → 관리자 승인)
-- 메뉴: 공유 달력, 사진첩, Q&A, (관리자) 회원 관리
+- 메뉴: 홈, 공지사항, 공유 달력, 사진첩(댓글), Q&A, (관리자) 회원 관리
+- 자동 로그인: '로그인 상태 유지'를 켜면 30일 동안 다시 로그인하지 않아도 돼요 (브라우저 쿠키 + login_tokens 표)
 - 자료는 Supabase(무료 DB + 파일 저장소)에 저장돼서 앱이 재시작돼도 사라지지 않아요.
 """
 import calendar
@@ -11,9 +12,11 @@ import hmac
 import html
 import os
 import re
+import secrets
 import uuid
 
 import streamlit as st
+import streamlit.components.v1 as components
 from supabase import create_client
 
 st.set_page_config(page_title="YUNANTAE", page_icon="🎄", layout="wide", initial_sidebar_state="collapsed")
@@ -109,7 +112,7 @@ except Exception as e:
     if "42501" in text or "permission denied" in text:
         hint = ("연결과 키는 정상이에요. 다만 **앱에 표 사용 권한이 없어요.** Supabase SQL Editor에서 "
                 "`supabase_setup.sql` 맨 아래의 `grant …` 5줄을 Run 해 주세요.")
-    elif "Invalid API key" or "401" in text or "JWT" in text or "Invalid" in text:
+    elif "Invalid API key" in text or "401" in text or "JWT" in text or "Invalid" in text:
         hint = ("`SUPABASE_KEY`가 맞지 않아요. 키를 다시 복사해 붙여 넣어 주세요.\n\n"
                 "새 형식 키(`sb_secret_…`)에서 계속 이 오류가 나면, Supabase → Project Settings → API Keys → "
                 "**Legacy API keys** 탭의 **service_role** 키(`eyJ…`)로 바꿔 보세요.")
@@ -146,6 +149,109 @@ def check_pw(pw: str, stored: str) -> bool:
         return hmac.compare_digest(h.hex(), h_hex)
     except Exception:
         return False
+
+
+# ─────────────────────────────────────────────
+# 2-1. 자동 로그인 (로그인 상태 유지)
+#   - 로그인할 때 긴 무작위 열쇠(토큰)를 만들어 브라우저 쿠키에 넣어 둬요.
+#   - DB(login_tokens)에는 열쇠 '원본'이 아니라 암호화한 값만 저장해요.
+#   - 다음에 접속하면 쿠키의 열쇠를 DB와 맞춰 보고 맞으면 바로 들어가요.
+#   - 로그아웃 / 사용 중지 / 삭제 / 관리자 비밀번호 변경 시 열쇠가 무효가 돼요.
+# ─────────────────────────────────────────────
+COOKIE_NAME = "yt_auth"
+TOKEN_DAYS = 30
+
+
+def _now_utc():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _admin_tag() -> str:
+    """관리자 비밀번호가 바뀌면 값이 달라져서, 예전 자동 로그인이 풀려요"""
+    return hashlib.sha256(("yunantae:" + secret("ADMIN_PASSWORD")).encode()).hexdigest()[:16]
+
+
+def issue_token(user):
+    """새 열쇠를 만들어 DB에 저장하고 원본을 돌려줘요 (실패하면 None → 자동 로그인만 안 될 뿐 로그인은 됨)"""
+    token = secrets.token_urlsafe(32)
+    now = _now_utc()
+    try:
+        db.table("login_tokens").delete().lt("expires_at", now.isoformat()).execute()   # 만료된 열쇠 청소
+        db.table("login_tokens").insert({
+            "token_hash": _token_hash(token), "username": user["username"], "is_admin": user["admin"],
+            "admin_tag": _admin_tag() if user["admin"] else None,
+            "expires_at": (now + dt.timedelta(days=TOKEN_DAYS)).isoformat()}).execute()
+        return token
+    except Exception:
+        return None
+
+
+def user_from_token(token):
+    """쿠키의 열쇠로 사용자를 찾아요. 맞지 않거나 만료됐으면 None"""
+    try:
+        found = (db.table("login_tokens").select("*").eq("token_hash", _token_hash(token))
+                 .gt("expires_at", _now_utc().isoformat()).limit(1).execute().data or [])
+    except Exception:
+        return None
+    if not found:
+        return None
+    t = found[0]
+    if t["is_admin"]:
+        if t["username"] == secret("ADMIN_ID") and t.get("admin_tag") == _admin_tag():
+            return {"username": t["username"], "name": "관리자", "admin": True}
+        return None
+    u = rows("users", username=t["username"])
+    if u and u[0]["status"] == "approved":
+        return {"username": u[0]["username"], "name": u[0]["name"], "admin": False}
+    return None
+
+
+def drop_token(token):
+    try:
+        db.table("login_tokens").delete().eq("token_hash", _token_hash(token)).execute()
+    except Exception:
+        pass
+
+
+def drop_user_tokens(username):
+    """회원의 모든 기기 자동 로그인 해제 (사용 중지·삭제할 때)"""
+    try:
+        db.table("login_tokens").delete().eq("username", username).eq("is_admin", False).execute()
+    except Exception:
+        pass
+
+
+def read_cookie():
+    try:
+        return st.context.cookies.get(COOKIE_NAME)
+    except Exception:
+        return None
+
+
+def write_cookie(value, days):
+    """브라우저에 쿠키를 저장(days>0) 또는 삭제(days=0)해요. 화면에는 아무것도 안 보여요."""
+    js = f"""<script>
+var c = "{COOKIE_NAME}={value}; path=/; max-age={int(days * 86400)}; SameSite=Lax";
+try {{ var w = window.parent; w.document.cookie = c + (w.location.protocol === "https:" ? "; Secure" : ""); }}
+catch (e) {{ document.cookie = c; }}
+</script>"""
+    if hasattr(st, "iframe"):
+        st.iframe(js, height=1)           # 새 Streamlit
+    else:
+        components.html(js, height=0)     # 예전 Streamlit
+
+
+def logout():
+    tok = st.session_state.get("token")
+    if tok:
+        drop_token(tok)
+    st.session_state.clear()
+    st.session_state.update(no_auto=True, clear_cookie=True)   # 쿠키 지우기 + 같은 창에서 바로 재로그인 방지
+    st.rerun()
 
 
 # ─────────────────────────────────────────────
@@ -289,6 +395,8 @@ def christmas_css(mode="login"):
 # ─────────────────────────────────────────────
 def login_page():
     st.markdown(christmas_css(), unsafe_allow_html=True)
+    if st.session_state.pop("clear_cookie", False):
+        write_cookie("", 0)          # 로그아웃했거나 열쇠가 무효 → 브라우저 쿠키 삭제
     st.markdown("<div style='text-align:center;margin-bottom:6px'>🎄</div>" + rainbow(size=50, center=True), unsafe_allow_html=True)
     st.caption("Merry Christmas! 관리자가 승인한 사람만 들어올 수 있어요.")
 
@@ -304,6 +412,8 @@ def login_page():
         with st.form("login"):
             uid = st.text_input("아이디")
             pw = st.text_input("비밀번호", type="password")
+            remember = st.checkbox(f"로그인 상태 유지 ({TOKEN_DAYS}일)", value=True,
+                                   help="이 기기에서는 다음부터 바로 들어가요. 회사·공용 PC에서는 꺼 주세요.")
             ok = st.form_submit_button("로그인", type="primary")
         if ok:
             user = None
@@ -322,6 +432,10 @@ def login_page():
                         return
             if user:
                 st.session_state.update(user=user, fails=0)
+                if remember:
+                    token = issue_token(user)
+                    if token:
+                        st.session_state.update(token=token, set_cookie=token)   # 다음 화면에서 쿠키 저장
                 st.rerun()
             else:
                 fails += 1
@@ -458,10 +572,10 @@ def calendar_page(me):
     m = st.session_state.cal_month
 
     c1, c2, c3 = st.columns([1, 2, 1])
-    if c1.button("◀", use_container_width=True, help="이전 달"):
+    if c1.button("◀", width="stretch", help="이전 달"):
         st.session_state.cal_month = (m - dt.timedelta(days=1)).replace(day=1); st.rerun()
     c2.markdown(f"<h3 style='text-align:center;margin:0'>{m.year}년 {m.month}월</h3>", unsafe_allow_html=True)
-    if c3.button("▶", use_container_width=True, help="다음 달"):
+    if c3.button("▶", width="stretch", help="다음 달"):
         st.session_state.cal_month = (m + dt.timedelta(days=32)).replace(day=1); st.rerun()
     if m != today.replace(day=1) and st.button("오늘로 돌아가기"):
         st.session_state.cal_month = today.replace(day=1); st.rerun()
@@ -578,18 +692,57 @@ def photos_page(me):
     pics = rows("photos")
     if not pics:
         st.info("아직 올린 사진이 없어요.")
+
+    # 댓글은 사진마다 따로 부르지 않고 한 번에 불러와서 사진별로 나눠요 (빠름)
+    comments, cm_ok = {}, True
+    if pics:
+        try:
+            allc = (db.table("photo_comments").select("*").in_("photo_id", [p["id"] for p in pics])
+                    .order("created_at").execute().data or [])
+            for c in allc:
+                comments.setdefault(c["photo_id"], []).append(c)
+        except Exception:
+            cm_ok = False
+            st.warning("💬 댓글 표(`photo_comments`)가 아직 없어요. Supabase SQL Editor에서 "
+                       "이번 업그레이드 SQL을 Run 해 주세요. (사진은 그대로 볼 수 있어요)")
+
     cols = st.columns(3)
     for i, p in enumerate(pics):
         with cols[i % 3].container(border=True):
             try:
-                st.image(photo_bytes(p["path"]), use_container_width=True)
+                st.image(photo_bytes(p["path"]), width="stretch")
             except Exception:
                 st.warning("사진을 불러오지 못했어요.")
-            st.caption(f"{p.get('caption') or ''}  ·  {p['author']}")
+            cs = comments.get(p["id"], [])
+            cnt = f"  ·  💬 {len(cs)}" if cs else ""
+            st.caption(f"{p.get('caption') or ''}  ·  {p['author']}{cnt}")
             if me["admin"] or p.get("author_id") == me["username"]:
-                if st.button("삭제", key=f"pdel{p['id']}"):
+                if st.button("사진 삭제", key=f"pdel{p['id']}"):
                     db.storage.from_("photos").remove([p["path"]])
-                    db.table("photos").delete().eq("id", p["id"]).execute(); st.rerun()
+                    db.table("photos").delete().eq("id", p["id"]).execute(); st.rerun()   # 댓글도 자동 삭제
+            if cm_ok:
+                photo_comments(me, p, cs)
+
+
+def photo_comments(me, p, cs):
+    """사진 한 장의 댓글 목록 + 쓰기 (제목이 바뀌지 않게 해서 다시 그려져도 열린 상태 유지)"""
+    with st.expander("💬 댓글 보기 · 쓰기"):
+        if not cs:
+            st.caption("첫 댓글을 남겨 보세요.")
+        for c in cs:
+            when = str(c.get("created_at", ""))[5:16].replace("T", " ").replace("-", "/")
+            st.markdown(f"**{html.escape(c['author'])}** · <span style='color:#8a98a8;font-size:12px'>{html.escape(when)}</span>",
+                        unsafe_allow_html=True)
+            st.write(c["body"])
+            if me["admin"] or c.get("author_id") == me["username"]:
+                if st.button("댓글 삭제", key=f"pcdel{c['id']}", type="tertiary"):
+                    db.table("photo_comments").delete().eq("id", c["id"]).execute(); st.rerun()
+        with st.form(f"pc{p['id']}", clear_on_submit=True):
+            txt = st.text_input("댓글", placeholder="댓글을 적어 보세요", label_visibility="collapsed")
+            if st.form_submit_button("등록") and txt.strip():
+                db.table("photo_comments").insert({"photo_id": p["id"], "body": txt.strip()[:500],
+                                                   "author": me["name"], "author_id": me["username"]}).execute()
+                st.rerun()
 
 
 # ─────────────────────────────────────────────
@@ -647,24 +800,38 @@ def members_page():
                 if u["status"] != "approved" and c1.button("승인", key=f"ok{u['id']}", type="primary"):
                     db.table("users").update({"status": "approved"}).eq("id", u["id"]).execute(); st.rerun()
                 if u["status"] == "approved" and c1.button("사용 중지", key=f"off{u['id']}"):
-                    db.table("users").update({"status": "disabled"}).eq("id", u["id"]).execute(); st.rerun()
+                    db.table("users").update({"status": "disabled"}).eq("id", u["id"]).execute()
+                    drop_user_tokens(u["username"]); st.rerun()      # 모든 기기 자동 로그인도 해제
                 if c2.button("삭제", key=f"del{u['id']}"):
-                    db.table("users").delete().eq("id", u["id"]).execute(); st.rerun()
+                    db.table("users").delete().eq("id", u["id"]).execute()
+                    drop_user_tokens(u["username"]); st.rerun()
 
 
 # ─────────────────────────────────────────────
 # 8. 화면 시작
 # ─────────────────────────────────────────────
 me = st.session_state.get("user")
+if not me and not st.session_state.get("no_auto"):
+    # 자동 로그인: 브라우저 쿠키에 열쇠가 있으면 DB와 맞춰 봐요
+    tok = read_cookie()
+    if tok:
+        me = user_from_token(tok)
+        if me:
+            st.session_state.update(user=me, token=tok)
+        else:
+            st.session_state.update(no_auto=True, clear_cookie=True)   # 만료·무효 열쇠는 지워요
 if not me:
     login_page()
     st.stop()
+
+if st.session_state.pop("set_cookie", None):
+    write_cookie(st.session_state["token"], TOKEN_DAYS)   # 방금 '로그인 상태 유지'로 로그인함
 
 # 접속 중에 사용 중지·삭제되면 바로 로그아웃
 if not me["admin"]:
     cur = rows("users", username=me["username"])
     if not cur or cur[0]["status"] != "approved":
-        st.session_state.clear(); st.rerun()
+        logout()
 
 # ── 크리스마스 배경 + 상단 메뉴바 (휴대폰에서도 바로 보이게 화면 맨 위에 가로로) ──
 st.markdown(christmas_css("app"), unsafe_allow_html=True)
@@ -677,8 +844,8 @@ top_l, top_r = st.columns([4, 1], vertical_alignment="center")
 top_l.markdown(
     f"<div style='display:flex;align-items:center;gap:12px;flex-wrap:wrap'>{rainbow(size=30, shadow=False)}"
     f"<span style='color:#14212e'>👋 {html.escape(me['name'])}님</span></div>", unsafe_allow_html=True)
-if top_r.button("로그아웃", use_container_width=True):
-    st.session_state.clear(); st.rerun()
+if top_r.button("로그아웃", width="stretch", help="이 기기의 자동 로그인도 함께 풀려요"):
+    logout()
 
 menu_list = ["🏠 홈", "📢 공지사항", "📅 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
 menu = st.segmented_control("메뉴", menu_list, default=menu_list[0], required=True,
