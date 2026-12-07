@@ -657,8 +657,9 @@ def weather_block():
 
 def home_page(me):
     today = dt.datetime.now(KST).date()
-    st.markdown(f"### 👋 {html.escape(me['name'])}님, 반가워요!  <span style='font-size:15px;color:#5a6b7d'>"
-                f"오늘은 {today.month}월 {today.day}일 ({WEEK[today.weekday()]})</span>", unsafe_allow_html=True)
+    st.markdown(f"<div style='font-size:16px;font-weight:600;color:#14212e;margin:2px 0 6px'>👋 {html.escape(me['name'])}님, 반가워요! "
+                f"<span style='font-size:13px;font-weight:400;color:#5a6b7d'>오늘은 {today.month}월 {today.day}일 "
+                f"({WEEK[today.weekday()]})</span></div>", unsafe_allow_html=True)
     weather_block()
     st.write("")
 
@@ -704,9 +705,10 @@ def home_page(me):
             st.info("아직 공지가 없어요.")
         for nt in items[:3]:
             with st.container(border=True):
-                st.markdown(f"**{'📌 ' if nt.get('pinned') else ''}{nt['title']}**")
+                if st.button(f"{'📌 ' if nt.get('pinned') else ''}{nt['title']}", key=f"hn{nt['id']}", type="tertiary"):
+                    st.session_state.update(goto_menu="📢 공지사항", notice_id=nt["id"]); st.rerun()   # 누르면 공지 본문으로
                 body = (nt.get("body") or "")
-                st.caption(body[:80] + ("…" if len(body) > 80 else ""))
+                st.caption(f"{str(nt.get('created_at', ''))[:10].replace('-', '.')} · " + body[:60] + ("…" if len(body) > 60 else ""))
 
 
 # ─────────────────────────────────────────────
@@ -904,42 +906,186 @@ def calendar_page(me):
 
 
 # ─────────────────────────────────────────────
-# 4-2. 공지사항 (승인 회원 모두 쓰기·고정·삭제)
+# 4-2. 공지사항 — 사내 게시판 형식 (목록 표 → 누르면 본문 화면)
+#   목록: 번호 · 제목 · 작성자 · 등록일 · 조회, 📌고정 글은 맨 위 [공지] 표시, 검색, 10개씩 쪽 나눔
+#   본문: 제목 / 작성자·등록일·조회 / 내용 / 이전글·다음글 / 목록, (권한 있으면) 수정·고정·삭제
+#   조회수는 notices.views 칸 (없으면 조회수만 안 보이고 나머지는 그대로)
 # ─────────────────────────────────────────────
-def notice_page(me):
-    st.header("📢 공지사항")
-    if can_edit(me):
-        with st.expander("✏️ 공지 쓰기"):
-            with st.form("notice_add", clear_on_submit=True):
-                title = st.text_input("제목")
-                body = st.text_area("내용", height=160)
-                pinned = st.checkbox("📌 맨 위에 고정")
-                if st.form_submit_button("올리기", type="primary"):
-                    if title.strip():
-                        db.table("notices").insert({"title": title.strip(), "body": body.strip(),
-                                                    "pinned": pinned, "author": me["name"],
-                                                    "author_id": me["username"]}).execute()
-                        notify(me, "📢 공지사항", f"새 공지: {_short(title)}")
-                        st.success("공지를 올렸어요."); st.rerun()
-                    else:
-                        st.error("제목을 적어 주세요.")
+NOTICE_PAGE_SIZE = 10
 
-    items = rows("notices")
-    items.sort(key=lambda n: not n.get("pinned"))  # 고정 공지를 먼저 (나머지는 최신순 유지)
-    if not items:
-        st.info("아직 공지가 없어요.")
+NOTICE_CSS = """<style>
+.nb-head{display:flex;gap:8px;padding:9px 6px;border-top:2px solid #14212e;border-bottom:1px solid #c9d2dc;
+  background:#f4f7fb;font-size:13px;font-weight:700;color:#14212e;text-align:center}
+.nb-head .t{flex:1}
+.nb-c{font-size:13px;color:#5a6b7d;text-align:center;white-space:nowrap}
+.nb-badge{display:inline-block;background:#c8102e;color:#fff;border-radius:4px;font-size:11px;font-weight:700;padding:1px 6px}
+div[class*="st-key-nrow"]{border-bottom:1px solid #e3e8ef;padding:2px 6px;gap:8px}
+div[class*="st-key-nrowp"]{background:#fff6f6}
+div[class*="st-key-nrow"] button{justify-content:flex-start;text-align:left}
+div[class*="st-key-nrow"] button p{font-size:14px;color:#14212e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nv-box{background:#fff;border-top:2px solid #14212e;border-bottom:1px solid #c9d2dc}
+.nv-cat{font-size:12px;color:#c8102e;font-weight:700;padding:14px 16px 0}
+.nv-title{font-size:20px;font-weight:700;color:#14212e;padding:4px 16px 10px;line-height:1.4;word-break:break-all}
+.nv-meta{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:#5a6b7d;padding:8px 16px;background:#f4f7fb;
+  border-top:1px solid #e3e8ef;border-bottom:1px solid #e3e8ef}
+.nv-meta b{color:#14212e;font-weight:600;margin-right:4px}
+.nv-body{padding:22px 16px 30px;font-size:15px;line-height:1.75;color:#14212e;min-height:160px;word-break:break-all}
+.nv-nav{font-size:13px;color:#5a6b7d}
+</style>"""
+
+
+def _ndate(n, short=False):
+    d = str(n.get("created_at", ""))[:10]
+    return d[5:].replace("-", ".") if short else d.replace("-", ".")
+
+
+def _sorted_notices():
+    items = rows("notices")                         # 최신순
+    total = len(items)
     for i, n in enumerate(items):
-        label = ("📌 " if n.get("pinned") else "") + n["title"]
-        date = str(n.get("created_at", ""))[:10]
-        with st.expander(f"{label}  ·  {date}", expanded=(i == 0)):
-            st.write(n.get("body") or "")
-            st.caption(f"{n['author']} 작성")
-            if can_edit(me, n):
-                b1, b2, _ = st.columns([1, 1, 4])
-                if b1.button("고정 해제" if n.get("pinned") else "📌 고정", key=f"pin{n['id']}"):
-                    db.table("notices").update({"pinned": not n.get("pinned")}).eq("id", n["id"]).execute(); st.rerun()
-                if b2.button("삭제", key=f"ndel{n['id']}"):
-                    db.table("notices").delete().eq("id", n["id"]).execute(); st.rerun()
+        n["_no"] = total - i                        # 게시판 번호 (오래된 글이 1번)
+    return items
+
+
+def notice_page(me):
+    st.markdown(NOTICE_CSS, unsafe_allow_html=True)
+    items = _sorted_notices()
+    nid = st.session_state.get("notice_id")
+    mode = st.session_state.get("notice_mode")      # None / "write" / "edit"
+    cur = next((n for n in items if n["id"] == nid), None)
+    if mode == "write" or (mode == "edit" and cur):
+        notice_form(me, cur if mode == "edit" else None)
+    elif cur:
+        notice_view(me, cur, items)
+    else:
+        st.session_state["notice_id"] = None
+        notice_list(me, items)
+
+
+def notice_form(me, n=None):
+    st.header("📢 공지사항 " + ("수정" if n else "글쓰기"))
+    with st.form("notice_form"):
+        title = st.text_input("제목", value=n["title"] if n else "")
+        body = st.text_area("내용", value=(n.get("body") or "") if n else "", height=280)
+        pinned = st.checkbox("📌 맨 위에 고정 ([공지] 표시)", value=bool(n and n.get("pinned")))
+        c1, c2 = st.columns(2)
+        save = c1.form_submit_button("등록" if not n else "수정 완료", type="primary", width="stretch")
+        cancel = c2.form_submit_button("취소", width="stretch")
+    if cancel:
+        st.session_state["notice_mode"] = None; st.rerun()
+    if save:
+        if not title.strip():
+            st.error("제목을 적어 주세요."); return
+        data = {"title": title.strip(), "body": body.strip(), "pinned": pinned}
+        if n:
+            db.table("notices").update(data).eq("id", n["id"]).execute()
+        else:
+            data.update(author=me["name"], author_id=me["username"])
+            r = db.table("notices").insert(data).execute()
+            notify(me, "📢 공지사항", f"새 공지: {_short(title)}")
+            if r.data:
+                st.session_state["notice_id"] = r.data[0]["id"]
+        st.session_state["notice_mode"] = None; st.rerun()
+
+
+def notice_list(me, items):
+    head_l, head_r = st.columns([3, 1], vertical_alignment="bottom")
+    head_l.header("📢 공지사항")
+    if can_edit(me) and head_r.button("✏️ 글쓰기", type="primary", width="stretch"):
+        st.session_state["notice_mode"] = "write"; st.rerun()
+
+    q = st.text_input("검색", placeholder="🔍 제목·내용 검색", label_visibility="collapsed", key="notice_q")
+    if q.strip():
+        k = q.strip().lower()
+        items = [n for n in items if k in n["title"].lower() or k in (n.get("body") or "").lower()]
+    pins = [n for n in items if n.get("pinned")]
+    rest = [n for n in items if not n.get("pinned")]
+    st.caption(f"전체 {len(items)}건")
+
+    pages = max(1, -(-len(rest) // NOTICE_PAGE_SIZE))
+    page = min(st.session_state.get("notice_pg", 1), pages)
+    show = pins + rest[(page - 1) * NOTICE_PAGE_SIZE: page * NOTICE_PAGE_SIZE]
+    has_views = any("views" in n for n in items)
+
+    st.markdown("<div class='nb-head'><div style='width:42px'>번호</div><div class='t'>제목</div>"
+                "<div style='width:64px'>작성자</div><div style='width:46px'>등록일</div>"
+                + ("<div style='width:34px'>조회</div>" if has_views else "") + "</div>", unsafe_allow_html=True)
+    if not show:
+        st.markdown("<div style='text-align:center;color:#8a98a8;padding:30px 0;border-bottom:1px solid #e3e8ef'>"
+                    "등록된 공지가 없어요.</div>", unsafe_allow_html=True)
+    for n in show:
+        pin = n.get("pinned")
+        with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"nrow{'p' if pin else ''}{n['id']}"):
+            st.markdown(f"<div class='nb-c'>{'<span class=nb-badge>공지</span>' if pin else n['_no']}</div>",
+                        unsafe_allow_html=True, width=42)
+            if st.button(n["title"], key=f"nt_open{n['id']}", type="tertiary", width="stretch"):
+                st.session_state["notice_id"] = n["id"]; st.rerun()
+            st.markdown(f"<div class='nb-c'>{html.escape(n['author'][:5])}</div>", unsafe_allow_html=True, width=64)
+            st.markdown(f"<div class='nb-c'>{_ndate(n, short=True)}</div>", unsafe_allow_html=True, width=46)
+            if has_views:
+                st.markdown(f"<div class='nb-c'>{n.get('views') or 0}</div>", unsafe_allow_html=True, width=34)
+
+    if pages > 1:
+        with st.container(horizontal=True, horizontal_alignment="center", gap="small"):
+            for p in range(1, pages + 1):
+                if st.button(str(p), key=f"npg{p}", type="primary" if p == page else "tertiary"):
+                    st.session_state["notice_pg"] = p; st.rerun()
+
+
+def notice_view(me, n, items):
+    # 조회수: 이 접속에서 처음 열 때만 1 올려요
+    seen = st.session_state.setdefault("notice_seen", set())
+    if n["id"] not in seen and "views" in n:
+        seen.add(n["id"])
+        try:
+            n["views"] = (n.get("views") or 0) + 1
+            db.table("notices").update({"views": n["views"]}).eq("id", n["id"]).execute()
+        except Exception:
+            pass
+
+    if st.button("← 목록", key="nv_back"):
+        st.session_state["notice_id"] = None; st.rerun()
+    body = html.escape(n.get("body") or "").replace("\n", "<br>") or "<span style='color:#8a98a8'>(내용 없음)</span>"
+    views = f"<span><b>조회</b>{n.get('views') or 0}</span>" if "views" in n else ""
+    st.markdown(
+        f"<div class='nv-box'><div class='nv-cat'>공지사항{' · 📌 고정 공지' if n.get('pinned') else ''}</div>"
+        f"<div class='nv-title'>{html.escape(n['title'])}</div>"
+        f"<div class='nv-meta'><span><b>작성자</b>{html.escape(n['author'])}</span>"
+        f"<span><b>등록일</b>{_ndate(n)}</span>{views}<span><b>번호</b>{n['_no']}</span></div>"
+        f"<div class='nv-body'>{body}</div></div>", unsafe_allow_html=True)
+
+    # 이전글(더 오래된 글) / 다음글(더 최근 글)
+    i = next(k for k, x in enumerate(items) if x["id"] == n["id"])
+    newer = items[i - 1] if i > 0 else None
+    older = items[i + 1] if i + 1 < len(items) else None
+    for label, x in (("▲ 다음글", newer), ("▼ 이전글", older)):
+        with st.container(horizontal=True, wrap=False, vertical_alignment="center", key=f"nrow_nav{label[0]}"):
+            st.markdown(f"<div class='nb-c' style='font-weight:700'>{label}</div>", unsafe_allow_html=True, width=64)
+            if x:
+                if st.button(x["title"], key=f"nv_go{x['id']}", type="tertiary", width="stretch"):
+                    st.session_state["notice_id"] = x["id"]; st.rerun()
+            else:
+                st.markdown("<div class='nv-nav'>글이 없어요.</div>", unsafe_allow_html=True, width="stretch")
+
+    st.write("")
+    with st.container(horizontal=True, gap="small"):
+        if st.button("목록", key="nv_list", width="content"):
+            st.session_state["notice_id"] = None; st.rerun()
+        if can_edit(me, n):
+            if st.button("수정", key="nv_edit"):
+                st.session_state["notice_mode"] = "edit"; st.rerun()
+            if st.button("고정 해제" if n.get("pinned") else "📌 고정", key="nv_pin"):
+                db.table("notices").update({"pinned": not n.get("pinned")}).eq("id", n["id"]).execute(); st.rerun()
+            if st.button("삭제", key="nv_del"):
+                st.session_state["nv_del_ask"] = n["id"]
+    if st.session_state.get("nv_del_ask") == n["id"]:
+        st.warning("이 공지를 삭제할까요? 되돌릴 수 없어요.")
+        c1, c2, _ = st.columns([1, 1, 3])
+        if c1.button("삭제", type="primary", key="nv_del_yes"):
+            db.table("notices").delete().eq("id", n["id"]).execute()
+            st.session_state.update(notice_id=None, nv_del_ask=None); st.rerun()
+        if c2.button("취소", key="nv_del_no"):
+            st.session_state["nv_del_ask"] = None; st.rerun()
 
 
 # ─────────────────────────────────────────────
@@ -1321,6 +1467,10 @@ if goto in menu_list:
 menu = st.segmented_control("메뉴", menu_list, default=None if "menu" in st.session_state else menu_list[0], required=True,
                             key="menu", label_visibility="collapsed", width="stretch")
 menu = menu or menu_list[0]
+if st.session_state.get("_last_menu") != menu:      # 메뉴를 새로 누르면 공지는 목록, 사진첩은 앨범 목록부터
+    if not goto:
+        st.session_state.update(notice_id=None, notice_mode=None, album=None)
+    st.session_state["_last_menu"] = menu
 st.divider()
 
 try:
