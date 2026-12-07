@@ -16,7 +16,7 @@ import uuid
 import streamlit as st
 from supabase import create_client
 
-st.set_page_config(page_title="나의 공유 공간", page_icon="📅", layout="wide")
+st.set_page_config(page_title="나의 공유 공간", page_icon="📅", layout="wide", initial_sidebar_state="collapsed")
 
 KST = dt.timezone(dt.timedelta(hours=9))
 WEEK = ["월", "화", "수", "목", "금", "토", "일"]
@@ -133,11 +133,78 @@ def check_pw(pw: str, stored: str) -> bool:
 
 
 # ─────────────────────────────────────────────
+# 3-0. 크리스마스 배경 (로그인 화면 전용) — 그림은 모두 코드로 그려서 외부 파일이 필요 없어요
+# ─────────────────────────────────────────────
+def _tree(x, base, w, h, c="#0f3d2a"):
+    """삼각형 3단 소나무 + 반짝이 장식"""
+    p = ""
+    for i in range(3):
+        top = base - h + i * h * 0.28
+        half = w * (0.55 + i * 0.22) / 2
+        bot = top + h * 0.45
+        p += f'<polygon points="{x},{top} {x-half},{bot} {x+half},{bot}" fill="{c}"/>'
+        p += f'<path d="M{x-half} {bot} Q{x} {bot+6} {x+half} {bot}" stroke="#ffffff" stroke-opacity=".55" stroke-width="3" fill="none"/>'
+    p += f'<rect x="{x-w*.06}" y="{base-h*0.08}" width="{w*.12}" height="{h*0.12}" fill="#3b2412"/>'
+    for i, col in enumerate(["#ff4d6d", "#ffd166", "#7bdff2", "#ff4d6d", "#ffd166"]):
+        ox = x + ((i % 3) - 1) * w * 0.16
+        oy = base - h * (0.25 + 0.13 * i)
+        p += f'<circle cx="{ox:.0f}" cy="{oy:.0f}" r="{max(3, w*.025):.0f}" fill="{col}"/>'
+    p += f'<polygon points="{x},{base-h-14} {x+5},{base-h-2} {x+15},{base-h-2} {x+7},{base-h+5} {x+10},{base-h+16} {x},{base-h+9} {x-10},{base-h+16} {x-7},{base-h+5} {x-15},{base-h-2} {x-5},{base-h-2}" fill="#ffd166"/>'
+    return p
+
+
+def christmas_svg():
+    import random
+    rnd = random.Random(7)
+    stars = "".join(f'<circle cx="{rnd.randint(0,1600)}" cy="{rnd.randint(0,520)}" r="{rnd.choice([1,1,1.5,2])}" fill="#fff" opacity="{rnd.uniform(.35,.95):.2f}"/>' for _ in range(140))
+    bulbs = "".join(f'<circle cx="{40+i*62}" cy="{38+18*abs(((i%10)-5))/5:.0f}" r="7" fill="{["#ff4d6d","#ffd166","#7bdff2","#9bf6a0"][i%4]}"/>' for i in range(26))
+    trees = (_tree(170, 840, 210, 330) + _tree(330, 860, 150, 240, "#0b3322") +
+             _tree(1300, 845, 230, 360) + _tree(1470, 870, 160, 250, "#0b3322") + _tree(1080, 880, 120, 190, "#0b3322"))
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMax slice">
+<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#06152e"/><stop offset=".6" stop-color="#0d2d55"/><stop offset="1" stop-color="#1b4b7a"/></linearGradient>
+<radialGradient id="moon" cx=".5" cy=".5" r=".5"><stop offset=".6" stop-color="#fff8dc"/><stop offset="1" stop-color="#fff8dc" stop-opacity="0"/></radialGradient></defs>
+<rect width="1600" height="1000" fill="url(#sky)"/>{stars}
+<circle cx="1320" cy="170" r="110" fill="url(#moon)" opacity=".35"/><circle cx="1320" cy="170" r="58" fill="#fff8dc"/>
+<path d="M0 30 Q400 90 800 40 T1600 40" stroke="#2b3a4a" stroke-width="2" fill="none"/>{bulbs}
+<path d="M0 820 Q300 760 620 800 T1200 790 T1600 800 V1000 H0Z" fill="#dfe9f5"/>
+<path d="M0 880 Q400 840 800 875 T1600 870 V1000 H0Z" fill="#f4f8fc"/>{trees}
+<g fill="#b3202f"><rect x="560" y="842" width="46" height="38" rx="3"/><rect x="610" y="852" width="34" height="28" rx="3" fill="#1f7a4d"/></g>
+<g fill="#ffd166"><rect x="580" y="842" width="6" height="38"/><rect x="624" y="852" width="6" height="28"/></g>
+</svg>"""
+    from urllib.parse import quote
+    return "data:image/svg+xml;charset=utf-8," + quote(svg)
+
+
+def christmas_css():
+    return f"""<style>
+[data-testid="stApp"]{{background:url("{christmas_svg()}") center bottom / cover no-repeat fixed, #06152e}}
+[data-testid="stHeader"]{{background:transparent}}
+[data-testid="stApp"]::before{{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+  background-image:radial-gradient(3px 3px at 20px 30px,#fff,transparent),radial-gradient(2px 2px at 80px 120px,#fff,transparent),
+  radial-gradient(3px 3px at 150px 60px,#fff,transparent),radial-gradient(2px 2px at 220px 180px,#fff,transparent),
+  radial-gradient(4px 4px at 300px 90px,#fff,transparent),radial-gradient(2px 2px at 360px 220px,#fff,transparent);
+  background-size:400px 300px;opacity:.85;animation:snow 14s linear infinite}}
+[data-testid="stApp"]::after{{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+  background-image:radial-gradient(5px 5px at 50px 50px,#fff,transparent),radial-gradient(3px 3px at 190px 150px,#fff,transparent),
+  radial-gradient(4px 4px at 320px 260px,#fff,transparent);background-size:500px 400px;opacity:.6;animation:snow 22s linear infinite}}
+@keyframes snow{{from{{background-position:0 -300px}}to{{background-position:120px 900px}}}}
+@media (prefers-reduced-motion:reduce){{[data-testid="stApp"]::before,[data-testid="stApp"]::after{{animation:none}}}}
+.block-container{{position:relative;z-index:1;max-width:520px;margin-top:4vh;padding:28px 28px 20px;
+  background:rgba(8,26,52,.62);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+  border:1px solid rgba(255,255,255,.22);border-radius:22px;box-shadow:0 20px 60px rgba(0,0,0,.35)}}
+.block-container, .block-container p, .block-container label, .block-container h1, .block-container span{{color:#fff !important}}
+.block-container [data-baseweb="tab"] p{{color:#e8f0ff !important}}
+.block-container input{{color:#111 !important}}
+</style>"""
+
+
+# ─────────────────────────────────────────────
 # 3. 로그인 화면
 # ─────────────────────────────────────────────
 def login_page():
-    st.title("🔒 나의 공유 공간")
-    st.caption("관리자가 승인한 사람만 들어올 수 있어요.")
+    st.markdown(christmas_css(), unsafe_allow_html=True)
+    st.title("🎄 나의 공유 공간")
+    st.caption("Merry Christmas! 관리자가 승인한 사람만 들어올 수 있어요.")
 
     fails = st.session_state.get("fails", 0)
     locked_until = st.session_state.get("locked_until")
@@ -459,20 +526,41 @@ if not me["admin"]:
     if not cur or cur[0]["status"] != "approved":
         st.session_state.clear(); st.rerun()
 
-with st.sidebar:
-    st.markdown(f"### 👋 {me['name']}님")
-    menu_list = ["📢 공지사항", "📅 공유 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
-    menu = st.radio("메뉴", menu_list, label_visibility="collapsed")
-    if st.button("로그아웃"):
-        st.session_state.clear(); st.rerun()
+# ── 상단 메뉴바 (휴대폰에서도 바로 보이게 화면 맨 위에 가로로) ──
+st.markdown("""
+<style>
+.block-container{padding-top:1.2rem}
+div[data-testid="stSegmentedControl"] button{min-height:44px;font-size:15px}
+</style>""", unsafe_allow_html=True)
+top_l, top_r = st.columns([4, 1], vertical_alignment="center")
+top_l.markdown(f"**🏠 나의 공유 공간** · 👋 {me['name']}님")
+if top_r.button("로그아웃", use_container_width=True):
+    st.session_state.clear(); st.rerun()
 
-if menu.startswith("📢"):
-    notice_page(me)
-elif menu.startswith("📅"):
-    calendar_page(me)
-elif menu.startswith("🖼"):
-    photos_page(me)
-elif menu.startswith("💬"):
-    qna_page(me)
-else:
-    members_page()
+menu_list = ["📢 공지사항", "📅 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
+menu = st.segmented_control("메뉴", menu_list, default=menu_list[0], required=True,
+                            key="menu", label_visibility="collapsed", width="stretch")
+menu = menu or menu_list[0]
+st.divider()
+
+try:
+    if menu.startswith("📢"):
+        notice_page(me)
+    elif menu.startswith("📅"):
+        calendar_page(me)
+    elif menu.startswith("🖼"):
+        photos_page(me)
+    elif menu.startswith("💬"):
+        qna_page(me)
+    else:
+        members_page()
+except Exception as e:
+    text = str(e)
+    st.error("⚠️ 이 메뉴의 자료를 불러오지 못했어요.")
+    if "PGRST205" in text or "does not exist" in text or "schema cache" in text:
+        st.markdown("이 메뉴가 쓰는 **표가 Supabase에 아직 없어요.** SQL Editor에서 표 만들기 SQL을 Run 해 주세요. "
+                    "이미 Run 했다면 `notify pgrst, 'reload schema';` 한 줄을 더 Run 해 주세요.")
+    elif "42501" in text or "permission denied" in text:
+        st.markdown("표는 있는데 **앱에 사용 권한이 없어요.** SQL Editor에서 `grant all on all tables in schema public to service_role;`을 Run 해 주세요.")
+    with st.expander("자세한 오류 (관리자용)"):
+        st.code(f"{type(e).__name__}: {text[:500]}")
