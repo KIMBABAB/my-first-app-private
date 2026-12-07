@@ -169,21 +169,62 @@ def _tree(x, base, w, h, c="#0f3d2a"):
     return p
 
 
+def _reindeer(x, y, k=1.0, flip=False):
+    """오리지널 순록 (갈색 몸, 큰 뿔, 초록 목도리)"""
+    t = f'translate({x},{y}) scale({-k if flip else k},{k})'
+    return f"""<g transform="{t}">
+<g fill="#7a4a24">
+<rect x="-46" y="-14" width="9" height="46" rx="4"/><rect x="-30" y="-12" width="9" height="44" rx="4"/>
+<rect x="20" y="-12" width="9" height="44" rx="4"/><rect x="34" y="-14" width="9" height="46" rx="4"/>
+<ellipse cx="0" cy="-24" rx="54" ry="26"/>
+<path d="M30 -40 L52 -86 L68 -80 L50 -32 Z"/>
+<ellipse cx="66" cy="-92" rx="22" ry="15"/><ellipse cx="86" cy="-86" rx="12" ry="9"/>
+<path d="M-52 -30 Q-66 -40 -60 -20 Z"/></g>
+<g fill="#3b2412"><rect x="-46" y="26" width="9" height="7" rx="2"/><rect x="-30" y="26" width="9" height="7" rx="2"/>
+<rect x="20" y="26" width="9" height="7" rx="2"/><rect x="34" y="26" width="9" height="7" rx="2"/></g>
+<ellipse cx="2" cy="-16" rx="34" ry="12" fill="#c8915e"/>
+<ellipse cx="94" cy="-86" rx="5" ry="4" fill="#3b2412"/>
+<circle cx="70" cy="-96" r="3.2" fill="#1a1a1a"/><circle cx="71" cy="-97" r="1" fill="#fff"/>
+<ellipse cx="56" cy="-104" rx="9" ry="5" fill="#7a4a24" transform="rotate(-30 56 -104)"/>
+<g stroke="#b88a5a" stroke-width="5" stroke-linecap="round" fill="none">
+<path d="M62 -104 Q56 -132 70 -150"/><path d="M60 -124 Q46 -132 42 -146"/><path d="M66 -140 Q80 -146 84 -160"/>
+<path d="M74 -104 Q86 -126 104 -136"/><path d="M88 -122 Q98 -114 112 -118"/><path d="M96 -130 Q102 -146 116 -152"/></g>
+<path d="M36 -54 Q52 -40 62 -64 L58 -72 Q48 -54 38 -64 Z" fill="#1f7a4d"/>
+<rect x="34" y="-60" width="10" height="28" rx="3" fill="#1f7a4d" transform="rotate(12 39 -46)"/>
+<g fill="#fff" opacity=".85"><rect x="40" y="-60" width="3" height="8"/><rect x="48" y="-58" width="3" height="8"/></g>
+</g>"""
+
+
+def _sleigh_silhouette(x, y, k=1.0):
+    """달 앞을 지나가는 썰매와 순록 실루엣"""
+    deer = "".join(f'<g transform="translate({i*46},{-i*10})"><ellipse cx="0" cy="0" rx="16" ry="7"/>'
+                   f'<path d="M10 -3 L18 -16 L24 -14 L16 0Z"/><path d="M18 -16 l-4 -9 M20 -16 l6 -8" stroke="#0a1a33" stroke-width="2"/>'
+                   f'<path d="M-12 4 l-6 8 M-6 5 l-2 9 M8 5 l4 8 M12 4 l8 6" stroke="#0a1a33" stroke-width="2"/></g>' for i in range(4))
+    return (f'<g transform="translate({x},{y}) scale({k})" fill="#0a1a33">'
+            f'<path d="M-120 10 h70 q14 0 14 -14 v-6 h8 v10 q0 22 -24 22 h-74 q-10 0 -10 -8Z"/>'
+            f'<path d="M-112 -2 h46 v-14 h-40 Z"/><path d="M-50 0 L0 -4" stroke="#0a1a33" stroke-width="1.5"/>'
+            f'<g transform="translate(10,-2)">{deer}</g></g>')
+
+
 def christmas_svg():
     import random
     rnd = random.Random(7)
     stars = "".join(f'<circle cx="{rnd.randint(0,1600)}" cy="{rnd.randint(0,520)}" r="{rnd.choice([1,1,1.5,2])}" fill="#fff" opacity="{rnd.uniform(.35,.95):.2f}"/>' for _ in range(140))
     bulbs = "".join(f'<circle cx="{40+i*62}" cy="{38+18*abs(((i%10)-5))/5:.0f}" r="7" fill="{["#ff4d6d","#ffd166","#7bdff2","#9bf6a0"][i%4]}"/>' for i in range(26))
-    trees = (_tree(170, 840, 210, 330) + _tree(330, 860, 150, 240, "#0b3322") +
-             _tree(1300, 845, 230, 360) + _tree(1470, 870, 160, 250, "#0b3322") + _tree(1080, 880, 120, 190, "#0b3322"))
+    trees = (_tree(70, 850, 120, 200, "#0b3322") + _tree(170, 840, 210, 330) + _tree(330, 860, 150, 240, "#0b3322") +
+             _tree(800, 890, 100, 160, "#0b3322") + _tree(940, 870, 140, 220) +
+             _tree(1080, 880, 120, 190, "#0b3322") + _tree(1300, 845, 230, 360) + _tree(1470, 870, 160, 250, "#0b3322") +
+             _tree(1570, 880, 110, 180))
+    deer = _reindeer(470, 880, 1.0) + _reindeer(690, 905, 0.75, flip=True)
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMax slice">
 <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#06152e"/><stop offset=".6" stop-color="#0d2d55"/><stop offset="1" stop-color="#1b4b7a"/></linearGradient>
 <radialGradient id="moon" cx=".5" cy=".5" r=".5"><stop offset=".6" stop-color="#fff8dc"/><stop offset="1" stop-color="#fff8dc" stop-opacity="0"/></radialGradient></defs>
 <rect width="1600" height="1000" fill="url(#sky)"/>{stars}
-<circle cx="1320" cy="170" r="110" fill="url(#moon)" opacity=".35"/><circle cx="1320" cy="170" r="58" fill="#fff8dc"/>
+<circle cx="1320" cy="170" r="110" fill="url(#moon)" opacity=".35"/><circle cx="1320" cy="170" r="58" fill="#fff8dc"/>{_sleigh_silhouette(1250, 185, 0.9)}
 <path d="M0 30 Q400 90 800 40 T1600 40" stroke="#2b3a4a" stroke-width="2" fill="none"/>{bulbs}
 <path d="M0 820 Q300 760 620 800 T1200 790 T1600 800 V1000 H0Z" fill="#dfe9f5"/>
 <path d="M0 880 Q400 840 800 875 T1600 870 V1000 H0Z" fill="#f4f8fc"/>{trees}
+{deer}
 <g fill="#b3202f"><rect x="560" y="842" width="46" height="38" rx="3"/><rect x="610" y="852" width="34" height="28" rx="3" fill="#1f7a4d"/></g>
 <g fill="#ffd166"><rect x="580" y="842" width="6" height="38"/><rect x="624" y="852" width="6" height="28"/></g>
 </svg>"""
