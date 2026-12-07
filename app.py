@@ -27,19 +27,26 @@ WEEK_SUN = ["일", "월", "화", "수", "목", "금", "토"]
 
 
 APP_NAME = "YUNANTAE"
-LETTER_COLORS = ["#ff4d6d", "#ff9f1c", "#ffd166", "#06d6a0", "#118ab2", "#7b61ff", "#ef476f", "#2ec4b6"]
-LETTER_COLORS_ON_WHITE = ["#e63956", "#f08700", "#e0a800", "#05a87e", "#0f7aa3", "#6a4cf0", "#d9365e", "#16a89c"]  # 흰 바탕용(조금 진하게)
+# (예전 밝은 색 목록 LETTER_COLORS는 더 이상 쓰지 않아 지웠어요 — 모든 곳에서 아래 색을 써요)
+LETTER_COLORS_ON_WHITE = ["#e63956", "#f08700", "#e0a800", "#05a87e", "#0f7aa3", "#6a4cf0", "#d9365e", "#16a89c"]  # Y U N A N T A E 글자 색
+
+
+TITLE_FONT = "Arial,'Helvetica Neue','Segoe UI',sans-serif"   # 달력 이미지와 같은 글꼴
 
 
 def rainbow(text=APP_NAME, size=46, shadow=True, center=False):
-    """글자마다 다른 색으로 칠한 제목 HTML"""
-    sh = "text-shadow:0 2px 0 rgba(0,0,0,.25),0 0 14px rgba(255,255,255,.25);" if shadow else ""
-    spans = "".join(
-        f'<span style="color:{(LETTER_COLORS if shadow else LETTER_COLORS_ON_WHITE)[i % len(LETTER_COLORS)]} !important">{html.escape(ch)}</span>'
-        for i, ch in enumerate(text))
+    """글자마다 다른 색으로 칠한 제목 HTML (달력 이미지와 같은 색·글꼴)
+    ※ Streamlit은 글자 하나하나의 style에 '!important'가 있으면 style을 통째로 지워 버려서
+      (그래서 예전엔 한 가지 색으로만 보였음) 색은 <style> 안의 class로 칠해요."""
+    css = "".join(f".ytl .ytl{i}{{color:{c} !important}}" for i, c in enumerate(LETTER_COLORS_ON_WHITE))
+    # 어두운 로그인 화면에서는 글자 뒤에 하얀 빛을 살짝 둘러 잘 보이게 해요
+    glow = ".ytl.glow span{text-shadow:0 0 2px #fff,0 0 10px rgba(255,255,255,.85),0 0 22px rgba(255,255,255,.45)}"
+    spans = "".join(f'<span class="ytl{i % len(LETTER_COLORS_ON_WHITE)}">{html.escape(ch)}</span>'
+                    for i, ch in enumerate(text))
     al = "text-align:center;" if center else ""
-    return (f'<div style="{al}font-size:{size}px;font-weight:900;letter-spacing:.06em;line-height:1.1;'
-            f'font-family:\'Arial Black\',\'Segoe UI\',sans-serif;{sh}">{spans}</div>')
+    return (f"<style>{css}{glow}</style>"
+            f'<div class="ytl{" glow" if shadow else ""}" style="{al}font-size:{size}px;font-weight:800;'
+            f'letter-spacing:.06em;line-height:1.1;font-family:{TITLE_FONT}">{spans}</div>')
 
 
 # ─────────────────────────────────────────────
@@ -233,12 +240,12 @@ def read_cookie():
         return None
 
 
-def _run_js(js):
-    """보이지 않는 작은 창에서 브라우저 스크립트를 실행해요"""
+def _run_js(js, height=None):
+    """작은 창(iframe)에서 브라우저 스크립트를 실행해요. height를 안 주면 보이지 않게 해요."""
     if hasattr(st, "iframe"):
-        st.iframe(js, height=1)           # 새 Streamlit
+        st.iframe(js, height=height or 1)            # 새 Streamlit
     else:
-        components.html(js, height=0)     # 예전 Streamlit
+        components.html(js, height=height or 0)      # 예전 Streamlit
 
 
 def write_cookie(value, days):
@@ -658,6 +665,92 @@ def month_html(m, by_day, today):
     return CAL_CSS + f'<table class="mcal"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
 
 
+def calendar_image_html(m, by_day):
+    """이미지로 저장할 달력 (화면 밖에 그려 두고 html2canvas로 PNG를 만들어요)
+    - 칸마다 일정을 전부 보여 주고(+n 없음), 아래에 날짜순 목록도 붙여요."""
+    e = html.escape
+    head = "".join(f'<th style="color:{"#e0245e" if w == "일" else "#1d6fd8" if w == "토" else "#555"}">{w}</th>'
+                   for w in WEEK_SUN)
+    body = ""
+    for week in calendar.Calendar(firstweekday=6).monthdatescalendar(m.year, m.month):
+        body += "<tr>"
+        for d in week:
+            out = d.month != m.month
+            col = "#e0245e" if d.weekday() == 6 else ("#1d6fd8" if d.weekday() == 5 else "#14212e")
+            chips = "" if out else "".join(
+                f'<div class="ev">{e(((x.get("ev_time") or "") + " " + x["title"]).strip())}</div>'
+                for x in by_day.get(d.isoformat(), []))
+            body += (f'<td style="opacity:{.35 if out else 1}"><div class="dn" style="color:{col}">{d.day}</div>'
+                     f'{chips}</td>')
+        body += "</tr>"
+    items = ""
+    for day in sorted(by_day):
+        d = dt.date.fromisoformat(day)
+        for x in by_day[day]:
+            memo = f' <span class="memo">— {e(x["memo"])}</span>' if x.get("memo") else ""
+            items += (f'<li><b>{d.month}/{d.day} ({WEEK[d.weekday()]})</b> {e(x.get("ev_time") or "종일")} · '
+                      f'{e(x["title"])}{memo} <span class="who">{e(x["author"])}</span></li>')
+    rainbow_title = "".join(f'<span style="color:{LETTER_COLORS_ON_WHITE[i % 8]}">{c}</span>'
+                            for i, c in enumerate(APP_NAME))
+    return f"""
+<div id="cap" style="position:absolute;left:-10000px;top:0;width:980px;padding:28px;background:#fff;
+  font-family:'Malgun Gothic','Apple SD Gothic Neo','Noto Sans KR',sans-serif;color:#14212e;border-top:8px solid #c8102e">
+<style>
+#cap table{{width:100%;border-collapse:separate;border-spacing:4px;table-layout:fixed}}
+#cap th{{font-size:15px;padding:4px 0}}
+#cap td{{vertical-align:top;min-height:96px;height:96px;background:#f4f7fb;border-radius:8px;padding:5px 6px}}
+#cap .dn{{font-weight:700;font-size:15px}}
+#cap .ev{{font-size:12.5px;line-height:1.35;margin-top:3px;padding:2px 5px;border-radius:4px;background:#dbe8ff;word-break:keep-all}}
+#cap ul{{margin:16px 0 0;padding-left:20px;font-size:14px;line-height:1.8}}
+#cap .memo{{color:#5a6b7d}} #cap .who{{color:#8a98a8;font-size:12px}}
+</style>
+<div style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:10px">
+  <div style="font-size:30px;font-weight:800;letter-spacing:.06em;font-family:{TITLE_FONT}">{rainbow_title}</div>
+  <div style="font-size:26px;font-weight:800">{m.year}년 {m.month}월 일정</div></div>
+<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>
+{('<ul>' + items + '</ul>') if items else '<p style="color:#5a6b7d">이번 달 일정이 없어요.</p>'}
+<div style="text-align:right;color:#8a98a8;font-size:12px;margin-top:10px">{dt.datetime.now(KST):%Y-%m-%d %H:%M} 저장</div>
+</div>"""
+
+
+def calendar_downloads(m, evs, by_day):
+    """이번 달 일정을 이미지(PNG) / 엑셀(CSV)로 내려받기"""
+    import csv
+    import io
+    fname = f"YUNANTAE_{m.year}-{m.month:02d}_일정"
+    c1, c2 = st.columns(2)
+    with c1:
+        # 버튼을 누르면 브라우저가 화면 밖의 달력을 사진처럼 찍어서 PNG로 저장해요 (한글 글꼴도 그대로)
+        _run_js(f"""<html><body style="margin:0">
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<button id="b" style="width:100%;height:40px;border:1px solid #c8102e;background:#c8102e;color:#fff;
+  border-radius:8px;font-size:15px;font-weight:600;cursor:pointer;font-family:inherit">🖼 달력 이미지로 저장</button>
+{calendar_image_html(m, by_day)}
+<script>
+document.getElementById("b").onclick = async function () {{
+  var b = this; b.disabled = true; b.textContent = "이미지 만드는 중…";
+  try {{
+    var c = await html2canvas(document.getElementById("cap"), {{scale: 2, backgroundColor: "#ffffff"}});
+    var a = document.createElement("a");
+    a.download = "{fname}.png"; a.href = c.toDataURL("image/png");
+    document.body.appendChild(a); a.click(); a.remove();
+    b.textContent = "✅ 저장했어요 (다운로드 폴더)";
+  }} catch (e) {{ b.textContent = "⚠️ 저장 실패 — 다시 눌러 주세요"; }}
+  setTimeout(function () {{ b.disabled = false; b.textContent = "🖼 달력 이미지로 저장"; }}, 3000);
+}};
+</script></body></html>""" , height=44)
+    with c2:
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["날짜", "요일", "시간", "제목", "메모", "작성자"])
+        for x in sorted(evs, key=lambda x: (x["ev_date"], x.get("ev_time") or "")):
+            d = dt.date.fromisoformat(x["ev_date"])
+            w.writerow([x["ev_date"], WEEK[d.weekday()], x.get("ev_time") or "종일", x["title"],
+                        x.get("memo") or "", x["author"]])
+        st.download_button("📊 엑셀(CSV)로 받기", buf.getvalue().encode("utf-8-sig"), file_name=f"{fname}.csv",
+                           mime="text/csv", width="stretch", on_click="ignore")
+
+
 def calendar_page(me):
     st.header("📅 공유 달력")
     today = dt.datetime.now(KST).date()
@@ -684,6 +777,7 @@ def calendar_page(me):
 
     st.markdown(month_html(m, by_day, today), unsafe_allow_html=True)
     st.caption(f"이번 달 일정 {len(evs)}개 · 파란 테두리가 오늘이에요.")
+    calendar_downloads(m, evs, by_day)
 
     st.divider()
     left, right = st.columns(2)
@@ -768,6 +862,42 @@ def photo_bytes(path):
     return db.storage.from_("photos").download(path)
 
 
+MIME = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp"}
+
+
+def photo_filename(p):
+    """내려받을 파일 이름: 날짜_설명.확장자 (설명이 없으면 날짜_번호)"""
+    ext = p["path"].rsplit(".", 1)[-1].lower()
+    day = str(p.get("created_at", ""))[:10].replace("-", "")
+    cap = re.sub(r"[^0-9A-Za-z가-힣 _-]", "", p.get("caption") or "").strip()[:30].replace(" ", "_")
+    return f"{day}_{cap or p['id']}.{ext}"
+
+
+def zip_download(pics):
+    """전체 사진을 zip 하나로 묶어 내려받기 (누를 때만 묶어서 화면이 느려지지 않게)"""
+    import io
+    import zipfile
+    c1, c2 = st.columns([1, 2], vertical_alignment="center")
+    if c1.button(f"📦 전체 사진 {len(pics)}장 묶기", width="stretch"):
+        buf, used = io.BytesIO(), set()
+        with st.spinner("사진을 묶는 중이에요…"):
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+                for p in pics:
+                    name = photo_filename(p)
+                    if name in used:                      # 이름이 겹치면 번호를 붙여요
+                        stem, ext = name.rsplit(".", 1); name = f"{stem}_{p['id']}.{ext}"
+                    used.add(name)
+                    try:
+                        z.writestr(name, photo_bytes(p["path"]))
+                    except Exception:
+                        pass
+        st.session_state["photo_zip"] = buf.getvalue()
+    if st.session_state.get("photo_zip"):
+        c2.download_button("⬇ zip 파일 받기", st.session_state["photo_zip"], type="primary",
+                           file_name=f"YUNANTAE_사진_{dt.datetime.now(KST):%Y%m%d}.zip", mime="application/zip",
+                           on_click="ignore")
+
+
 def photos_page(me):
     st.header("🖼 사진첩")
     with st.form("up", clear_on_submit=True):
@@ -800,16 +930,24 @@ def photos_page(me):
             st.warning("💬 댓글 표(`photo_comments`)가 아직 없어요. Supabase SQL Editor에서 "
                        "이번 업그레이드 SQL을 Run 해 주세요. (사진은 그대로 볼 수 있어요)")
 
+    if pics:
+        zip_download(pics)
+
     cols = st.columns(3)
     for i, p in enumerate(pics):
         with cols[i % 3].container(border=True):
+            data = None
             try:
-                st.image(photo_bytes(p["path"]), width="stretch")
+                data = photo_bytes(p["path"])
+                st.image(data, width="stretch")
             except Exception:
                 st.warning("사진을 불러오지 못했어요.")
             cs = comments.get(p["id"], [])
             cnt = f"  ·  💬 {len(cs)}" if cs else ""
             st.caption(f"{p.get('caption') or ''}  ·  {p['author']}{cnt}")
+            if data:
+                st.download_button("⬇ 다운로드", data, file_name=photo_filename(p), key=f"pdl{p['id']}",
+                                   mime=MIME.get(p["path"].rsplit(".", 1)[-1].lower(), "image/jpeg"))
             if can_edit(me, p):
                 if st.button("사진 삭제", key=f"pdel{p['id']}"):
                     db.storage.from_("photos").remove([p["path"]])
