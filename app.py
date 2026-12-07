@@ -727,7 +727,6 @@ def weather_block():
                   f"<span style='color:#1d6fd8'>{lo}°</span></div>{rain_txt}</div>")
     st.markdown(f"<div style='display:flex;gap:8px;overflow-x:auto;padding-bottom:4px'>{cards}</div>",
                 unsafe_allow_html=True)
-    st.caption("최고 / 최저 기온 · ☔ 비·눈 올 확률 · 자료: Open-Meteo (30분마다 갱신)")
 
 
 def home_page(me):
@@ -736,7 +735,6 @@ def home_page(me):
                 f"<span style='font-size:13px;font-weight:400;color:#5a6b7d'>오늘은 {today.month}월 {today.day}일 "
                 f"({WEEK[today.weekday()]})</span></div>", unsafe_allow_html=True)
     weather_block()
-    st.write("")
 
     left, right = st.columns([3, 2])
     with left:
