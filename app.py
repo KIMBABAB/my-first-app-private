@@ -354,6 +354,61 @@ def login_page():
 
 
 # ─────────────────────────────────────────────
+# 4-0. 홈 (메인 화면): 다가오는 일정 + 최근 공지
+# ─────────────────────────────────────────────
+def home_page(me):
+    today = dt.datetime.now(KST).date()
+    st.markdown(f"### 👋 {html.escape(me['name'])}님, 반가워요!  <span style='font-size:15px;color:#5a6b7d'>"
+                f"오늘은 {today.month}월 {today.day}일 ({WEEK[today.weekday()]})</span>", unsafe_allow_html=True)
+
+    left, right = st.columns([3, 2])
+    with left:
+        st.subheader("📅 다가오는 일정")
+        days = st.segmented_control("기간", ["7일", "30일", "90일"], default="30일", required=True,
+                                    key="home_range", label_visibility="collapsed")
+        n = int((days or "30일")[:-1])
+        upto = today + dt.timedelta(days=n)
+        evs = (db.table("events").select("*")
+               .gte("ev_date", today.isoformat()).lte("ev_date", upto.isoformat())
+               .order("ev_date").execute().data or [])
+        evs.sort(key=lambda e: (e["ev_date"], e.get("ev_time") or ""))
+        if not evs:
+            st.info(f"앞으로 {n}일 안에는 일정이 없어요. 📅 달력에서 일정을 적어 보세요.")
+        for e in evs[:15]:
+            d = dt.date.fromisoformat(e["ev_date"])
+            left_days = (d - today).days
+            badge = "오늘" if left_days == 0 else ("내일" if left_days == 1 else f"D-{left_days}")
+            color = "#c8102e" if left_days <= 1 else ("#e08a00" if left_days <= 7 else "#1d6fd8")
+            memo = f"<div style='color:#5a6b7d;font-size:13px;margin-top:2px'>{html.escape(e['memo'])}</div>" if e.get("memo") else ""
+            st.markdown(
+                f"<div style='display:flex;gap:12px;align-items:flex-start;background:#fff;border:1px solid #d5dde6;"
+                f"border-left:5px solid {color};border-radius:10px;padding:10px 12px;margin-bottom:8px'>"
+                f"<div style='min-width:62px;text-align:center'><div style='background:{color};color:#fff;border-radius:999px;"
+                f"font-size:13px;font-weight:700;padding:2px 0'>{badge}</div>"
+                f"<div style='font-size:12px;color:#5a6b7d;margin-top:4px'>{d.month}/{d.day} ({WEEK[d.weekday()]})</div></div>"
+                f"<div><div style='font-weight:700;color:#14212e'>{html.escape(e.get('ev_time') or '종일')} · {html.escape(e['title'])}</div>"
+                f"{memo}<div style='color:#8a98a8;font-size:12px'>{html.escape(e['author'])} 작성</div></div></div>",
+                unsafe_allow_html=True)
+        if len(evs) > 15:
+            st.caption(f"외 {len(evs) - 15}개 일정은 📅 달력에서 볼 수 있어요.")
+
+    with right:
+        st.subheader("📢 최근 공지")
+        try:
+            items = rows("notices")
+        except Exception:
+            items = []
+        items.sort(key=lambda x: not x.get("pinned"))
+        if not items:
+            st.info("아직 공지가 없어요.")
+        for nt in items[:3]:
+            with st.container(border=True):
+                st.markdown(f"**{'📌 ' if nt.get('pinned') else ''}{nt['title']}**")
+                body = (nt.get("body") or "")
+                st.caption(body[:80] + ("…" if len(body) > 80 else ""))
+
+
+# ─────────────────────────────────────────────
 # 4. 공유 달력
 # ─────────────────────────────────────────────
 CAL_CSS = """
@@ -625,14 +680,16 @@ top_l.markdown(
 if top_r.button("로그아웃", use_container_width=True):
     st.session_state.clear(); st.rerun()
 
-menu_list = ["📢 공지사항", "📅 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
+menu_list = ["🏠 홈", "📢 공지사항", "📅 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
 menu = st.segmented_control("메뉴", menu_list, default=menu_list[0], required=True,
                             key="menu", label_visibility="collapsed", width="stretch")
 menu = menu or menu_list[0]
 st.divider()
 
 try:
-    if menu.startswith("📢"):
+    if menu.startswith("🏠"):
+        home_page(me)
+    elif menu.startswith("📢"):
         notice_page(me)
     elif menu.startswith("📅"):
         calendar_page(me)
