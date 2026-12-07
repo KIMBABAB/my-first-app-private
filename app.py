@@ -8,6 +8,7 @@ import calendar
 import datetime as dt
 import hashlib
 import hmac
+import html
 import os
 import re
 import uuid
@@ -19,6 +20,7 @@ st.set_page_config(page_title="나의 공유 공간", page_icon="📅", layout="
 
 KST = dt.timezone(dt.timedelta(hours=9))
 WEEK = ["월", "화", "수", "목", "금", "토", "일"]
+WEEK_SUN = ["일", "월", "화", "수", "목", "금", "토"]
 
 
 # ─────────────────────────────────────────────
@@ -88,7 +90,10 @@ try:
     db.table("users").select("id").limit(1).execute()      # 실제로 한 번 접속해 보기
 except Exception as e:
     text = str(e)
-    if "Invalid API key" in text or "401" in text or "JWT" in text or "Invalid" in text:
+    if "42501" in text or "permission denied" in text:
+        hint = ("연결과 키는 정상이에요. 다만 **앱에 표 사용 권한이 없어요.** Supabase SQL Editor에서 "
+                "`supabase_setup.sql` 맨 아래의 `grant …` 5줄을 Run 해 주세요.")
+    elif "Invalid API key" or "401" in text or "JWT" in text or "Invalid" in text:
         hint = ("`SUPABASE_KEY`가 맞지 않아요. 키를 다시 복사해 붙여 넣어 주세요.\n\n"
                 "새 형식 키(`sb_secret_…`)에서 계속 이 오류가 나면, Supabase → Project Settings → API Keys → "
                 "**Legacy API keys** 탭의 **service_role** 키(`eyJ…`)로 바꿔 보세요.")
@@ -198,6 +203,46 @@ def login_page():
 # ─────────────────────────────────────────────
 # 4. 공유 달력
 # ─────────────────────────────────────────────
+CAL_CSS = """
+<style>
+.mcal{width:100%;border-collapse:separate;border-spacing:3px;table-layout:fixed}
+.mcal th{font-size:13px;padding:4px 0;color:#555}
+.mcal th.sun,.mcal td.sun .dn{color:#e0245e}.mcal th.sat,.mcal td.sat .dn{color:#1d6fd8}
+.mcal td{vertical-align:top;height:92px;background:#f4f7fb;border-radius:8px;padding:4px 5px;overflow:hidden}
+.mcal td.out{opacity:.35}
+.mcal td.today{outline:2px solid #1d6fd8}
+.mcal .dn{font-size:13px;font-weight:700}
+.mcal .ev{display:block;font-size:11.5px;line-height:1.35;margin-top:2px;padding:1px 4px;border-radius:4px;
+  background:#dbe8ff;color:#123;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mcal .more{font-size:11px;color:#666}
+@media (max-width:640px){.mcal td{height:64px;padding:2px 3px}.mcal .ev{font-size:10px;padding:0 2px}.mcal .dn{font-size:12px}}
+@media (prefers-color-scheme:dark){.mcal td{background:#1c2733}.mcal th{color:#aaa}.mcal .ev{background:#24456e;color:#fff}}
+</style>
+"""
+
+
+def month_html(m, by_day, today):
+    """한 달을 7칸 표로 그려요 (휴대폰에서도 7칸 그대로 보여요)"""
+    head = "".join(f'<th class="{"sun" if w == "일" else "sat" if w == "토" else ""}">{w}</th>' for w in WEEK_SUN)
+    body = ""
+    for week in calendar.Calendar(firstweekday=6).monthdatescalendar(m.year, m.month):
+        body += "<tr>"
+        for d in week:
+            cls = []
+            if d.month != m.month: cls.append("out")
+            if d == today: cls.append("today")
+            if d.weekday() == 6: cls.append("sun")
+            if d.weekday() == 5: cls.append("sat")
+            evs = by_day.get(d.isoformat(), []) if d.month == m.month else []
+            chips = "".join(
+                f'<span class="ev" title="{html.escape(e["title"])}">'
+                f'{html.escape((e.get("ev_time") or "") + " " + e["title"]).strip()}</span>' for e in evs[:3])
+            more = f'<span class="more">+{len(evs) - 3}</span>' if len(evs) > 3 else ""
+            body += f'<td class="{" ".join(cls)}"><span class="dn">{d.day}</span>{chips}{more}</td>'
+        body += "</tr>"
+    return CAL_CSS + f'<table class="mcal"><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
+
+
 def calendar_page(me):
     st.header("📅 공유 달력")
     today = dt.datetime.now(KST).date()
@@ -205,14 +250,14 @@ def calendar_page(me):
         st.session_state.cal_month = today.replace(day=1)
     m = st.session_state.cal_month
 
-    c1, c2, c3, c4 = st.columns([1, 1, 1, 5])
-    if c1.button("◀ 이전 달"):
+    c1, c2, c3 = st.columns([1, 2, 1])
+    if c1.button("◀", use_container_width=True, help="이전 달"):
         st.session_state.cal_month = (m - dt.timedelta(days=1)).replace(day=1); st.rerun()
-    if c2.button("오늘"):
-        st.session_state.cal_month = today.replace(day=1); st.rerun()
-    if c3.button("다음 달 ▶"):
+    c2.markdown(f"<h3 style='text-align:center;margin:0'>{m.year}년 {m.month}월</h3>", unsafe_allow_html=True)
+    if c3.button("▶", use_container_width=True, help="다음 달"):
         st.session_state.cal_month = (m + dt.timedelta(days=32)).replace(day=1); st.rerun()
-    c4.subheader(f"{m.year}년 {m.month}월")
+    if m != today.replace(day=1) and st.button("오늘로 돌아가기"):
+        st.session_state.cal_month = today.replace(day=1); st.rerun()
 
     last = calendar.monthrange(m.year, m.month)[1]
     evs = (db.table("events").select("*")
@@ -222,29 +267,14 @@ def calendar_page(me):
     for e in evs:
         by_day.setdefault(e["ev_date"], []).append(e)
 
-    # 달력 표 (월요일 시작)
-    head = st.columns(7)
-    for i, w in enumerate(WEEK):
-        head[i].markdown(f"**{w}**")
-    for week in calendar.Calendar(firstweekday=0).monthdatescalendar(m.year, m.month):
-        cols = st.columns(7)
-        for i, d in enumerate(week):
-            box = cols[i].container(border=True)
-            if d.month != m.month:
-                box.caption(str(d.day))
-                continue
-            mark = "🔵 " if d == today else ""
-            box.markdown(f"{mark}**{d.day}**")
-            for e in by_day.get(d.isoformat(), [])[:3]:
-                box.caption(f"{e.get('ev_time') or ''} {e['title']}")
-            more = len(by_day.get(d.isoformat(), [])) - 3
-            if more > 0:
-                box.caption(f"+{more}개 더")
+    st.markdown(month_html(m, by_day, today), unsafe_allow_html=True)
+    st.caption(f"이번 달 일정 {len(evs)}개 · 파란 테두리가 오늘이에요.")
 
     st.divider()
     left, right = st.columns(2)
     with left:
-        pick = st.date_input("날짜를 골라 일정 보기", value=today)
+        default_day = today if m == today.replace(day=1) else m
+        pick = st.date_input("📌 날짜별 일정 자세히 보기", value=default_day)
         day_evs = rows("events", order="ev_time", desc=False, ev_date=pick.isoformat())
         if not day_evs:
             st.info("이 날은 일정이 없어요.")
@@ -259,20 +289,60 @@ def calendar_page(me):
                         db.table("events").delete().eq("id", e["id"]).execute(); st.rerun()
     with right:
         with st.form("ev_add", clear_on_submit=True):
-            st.markdown("**새 일정 쓰기**")
+            st.markdown("**✏️ 새 일정 쓰기**")
             title = st.text_input("제목")
             d = st.date_input("날짜", value=today)
             all_day = st.checkbox("종일", value=True)
-            t = st.time_input("시간", value=dt.time(9, 0))
+            t = st.time_input("시간 (종일 체크를 끄면 적용)", value=dt.time(9, 0))
             memo = st.text_area("메모")
             if st.form_submit_button("저장", type="primary"):
                 if title.strip():
                     db.table("events").insert({
                         "ev_date": d.isoformat(), "ev_time": None if all_day else t.strftime("%H:%M"),
-                        "title": title.strip(), "memo": memo.strip(), "author": me["name"], "author_id": me["username"]}).execute()
+                        "title": title.strip(), "memo": memo.strip(),
+                        "author": me["name"], "author_id": me["username"]}).execute()
+                    st.session_state.cal_month = d.replace(day=1)
                     st.success("저장했어요."); st.rerun()
                 else:
                     st.error("제목을 적어 주세요.")
+
+
+# ─────────────────────────────────────────────
+# 4-2. 공지사항 (쓰기는 관리자만, 읽기는 모두)
+# ─────────────────────────────────────────────
+def notice_page(me):
+    st.header("📢 공지사항")
+    if me["admin"]:
+        with st.expander("✏️ 공지 쓰기 (관리자)"):
+            with st.form("notice_add", clear_on_submit=True):
+                title = st.text_input("제목")
+                body = st.text_area("내용", height=160)
+                pinned = st.checkbox("📌 맨 위에 고정")
+                if st.form_submit_button("올리기", type="primary"):
+                    if title.strip():
+                        db.table("notices").insert({"title": title.strip(), "body": body.strip(),
+                                                    "pinned": pinned, "author": me["name"],
+                                                    "author_id": me["username"]}).execute()
+                        st.success("공지를 올렸어요."); st.rerun()
+                    else:
+                        st.error("제목을 적어 주세요.")
+
+    items = rows("notices")
+    items.sort(key=lambda n: not n.get("pinned"))  # 고정 공지를 먼저 (나머지는 최신순 유지)
+    if not items:
+        st.info("아직 공지가 없어요.")
+    for i, n in enumerate(items):
+        label = ("📌 " if n.get("pinned") else "") + n["title"]
+        date = str(n.get("created_at", ""))[:10]
+        with st.expander(f"{label}  ·  {date}", expanded=(i == 0)):
+            st.write(n.get("body") or "")
+            st.caption(f"{n['author']} 작성")
+            if me["admin"]:
+                b1, b2, _ = st.columns([1, 1, 4])
+                if b1.button("고정 해제" if n.get("pinned") else "📌 고정", key=f"pin{n['id']}"):
+                    db.table("notices").update({"pinned": not n.get("pinned")}).eq("id", n["id"]).execute(); st.rerun()
+                if b2.button("삭제", key=f"ndel{n['id']}"):
+                    db.table("notices").delete().eq("id", n["id"]).execute(); st.rerun()
 
 
 # ─────────────────────────────────────────────
@@ -391,12 +461,14 @@ if not me["admin"]:
 
 with st.sidebar:
     st.markdown(f"### 👋 {me['name']}님")
-    menu_list = ["📅 공유 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
+    menu_list = ["📢 공지사항", "📅 공유 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
     menu = st.radio("메뉴", menu_list, label_visibility="collapsed")
     if st.button("로그아웃"):
         st.session_state.clear(); st.rerun()
 
-if menu.startswith("📅"):
+if menu.startswith("📢"):
+    notice_page(me)
+elif menu.startswith("📅"):
     calendar_page(me)
 elif menu.startswith("🖼"):
     photos_page(me)
