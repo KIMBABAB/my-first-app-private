@@ -175,8 +175,9 @@ def christmas_svg():
     return "data:image/svg+xml;charset=utf-8," + quote(svg)
 
 
-def christmas_css():
-    return f"""<style>
+def christmas_css(mode="login"):
+    """mode='login': 가운데 작은 유리 카드 / mode='app': 넓은 밝은 카드(달력·표가 잘 보이게)"""
+    bg = f"""
 [data-testid="stApp"]{{background:url("{christmas_svg()}") center bottom / cover no-repeat fixed, #06152e}}
 [data-testid="stHeader"]{{background:transparent}}
 [data-testid="stApp"]::before{{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
@@ -189,13 +190,26 @@ def christmas_css():
   radial-gradient(4px 4px at 320px 260px,#fff,transparent);background-size:500px 400px;opacity:.6;animation:snow 22s linear infinite}}
 @keyframes snow{{from{{background-position:0 -300px}}to{{background-position:120px 900px}}}}
 @media (prefers-reduced-motion:reduce){{[data-testid="stApp"]::before,[data-testid="stApp"]::after{{animation:none}}}}
-.block-container{{position:relative;z-index:1;max-width:520px;margin-top:4vh;padding:28px 28px 20px;
+"""
+    if mode == "login":
+        card = """
+.block-container{position:relative;z-index:1;max-width:520px;margin-top:4vh;padding:28px 28px 20px;
   background:rgba(8,26,52,.62);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
-  border:1px solid rgba(255,255,255,.22);border-radius:22px;box-shadow:0 20px 60px rgba(0,0,0,.35)}}
-.block-container, .block-container p, .block-container label, .block-container h1, .block-container span{{color:#fff !important}}
-.block-container [data-baseweb="tab"] p{{color:#e8f0ff !important}}
-.block-container input{{color:#111 !important}}
-</style>"""
+  border:1px solid rgba(255,255,255,.22);border-radius:22px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.block-container, .block-container p, .block-container label, .block-container h1, .block-container span{color:#fff !important}
+.block-container [data-baseweb="tab"] p{color:#e8f0ff !important}
+.block-container input{color:#111 !important}
+"""
+    else:
+        card = """
+.block-container{position:relative;z-index:1;max-width:1200px;margin:2vh auto 4vh;padding:20px 26px 28px;
+  background:rgba(255,255,255,.93);border-radius:20px;border-top:6px solid #c8102e;
+  box-shadow:0 18px 50px rgba(0,0,0,.35)}
+.block-container, .block-container p, .block-container label, .block-container span, .block-container h1,
+.block-container h2, .block-container h3, .block-container li{color:#14212e}
+@media (max-width:640px){.block-container{margin:0;padding:14px 10px 20px;border-radius:0}}
+"""
+    return "<style>" + bg + card + "</style>"
 
 
 # ─────────────────────────────────────────────
@@ -526,14 +540,15 @@ if not me["admin"]:
     if not cur or cur[0]["status"] != "approved":
         st.session_state.clear(); st.rerun()
 
-# ── 상단 메뉴바 (휴대폰에서도 바로 보이게 화면 맨 위에 가로로) ──
+# ── 크리스마스 배경 + 상단 메뉴바 (휴대폰에서도 바로 보이게 화면 맨 위에 가로로) ──
+st.markdown(christmas_css("app"), unsafe_allow_html=True)
 st.markdown("""
 <style>
 .block-container{padding-top:1.2rem}
 div[data-testid="stSegmentedControl"] button{min-height:44px;font-size:15px}
 </style>""", unsafe_allow_html=True)
 top_l, top_r = st.columns([4, 1], vertical_alignment="center")
-top_l.markdown(f"**🏠 나의 공유 공간** · 👋 {me['name']}님")
+top_l.markdown(f"**🎄 나의 공유 공간** · 👋 {me['name']}님")
 if top_r.button("로그아웃", use_container_width=True):
     st.session_state.clear(); st.rerun()
 
