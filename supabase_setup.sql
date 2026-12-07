@@ -60,3 +60,51 @@ alter table answers   enable row level security;
 insert into storage.buckets (id, name, public)
 values ('photos', 'photos', false)
 on conflict (id) do nothing;
+
+-- ─────────────────────────────────────────────
+-- 🔔 알림 (2026-12-07 추가) — 이 부분만 따로 Run 해도 안전해요
+-- ─────────────────────────────────────────────
+create table if not exists notifications (
+  id bigint generated always as identity primary key,
+  menu text,
+  message text not null,
+  author text not null,
+  author_id text,
+  created_at timestamptz default now()
+);
+create table if not exists notif_seen (
+  username text primary key,
+  last_id bigint not null default 0,
+  updated_at timestamptz default now()
+);
+alter table notifications enable row level security;
+alter table notif_seen    enable row level security;
+grant all on notifications to service_role;
+grant all on notif_seen    to service_role;
+grant all on all sequences in schema public to service_role;
+notify pgrst, 'reload schema';
+
+-- ─────────────────────────────────────────────
+-- 📁 사진 앨범 (2026-12-07 추가) — 이 부분만 따로 Run 해도 안전해요
+--   앨범을 지우면 그 앨범의 사진(→ 댓글)도 함께 지워져요. 예전 사진은 album_id가 비어 '미분류'로 보여요.
+-- ─────────────────────────────────────────────
+create table if not exists albums (
+  id bigint generated always as identity primary key,
+  name text not null,
+  description text,
+  author text not null,
+  author_id text,
+  created_at timestamptz default now()
+);
+alter table photos add column if not exists album_id bigint references albums(id) on delete cascade;
+create index if not exists photos_album_id_idx on photos(album_id);
+alter table albums enable row level security;
+grant all on albums to service_role;
+grant all on all sequences in schema public to service_role;
+notify pgrst, 'reload schema';
+
+-- ─────────────────────────────────────────────
+-- 📢 공지사항 조회수 (2026-12-07 추가)
+-- ─────────────────────────────────────────────
+alter table notices add column if not exists views integer not null default 0;
+notify pgrst, 'reload schema';

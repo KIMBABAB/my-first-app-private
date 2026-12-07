@@ -919,9 +919,11 @@ NOTICE_CSS = """<style>
 .nb-head .t{flex:1}
 .nb-c{font-size:13px;color:#5a6b7d;text-align:center;white-space:nowrap}
 .nb-badge{display:inline-block;background:#c8102e;color:#fff;border-radius:4px;font-size:11px;font-weight:700;padding:1px 6px}
-div[class*="st-key-nrow"]{border-bottom:1px solid #e3e8ef;padding:2px 6px;gap:8px}
+div[class*="st-key-nrow"]{border-bottom:1px solid #e3e8ef;padding:2px 6px;gap:8px;background:#fff}
 div[class*="st-key-nrowp"]{background:#fff6f6}
-div[class*="st-key-nrow"] button{justify-content:flex-start;text-align:left}
+div[class*="st-key-nrow"] .stButton,div[class*="st-key-nrow"] .stButton button{width:100%;justify-content:flex-start;text-align:left}
+div[class*="st-key-nrow"] .stButton button>div{justify-content:flex-start}
+div[class*="st-key-nrow"] [data-testid="stMarkdownContainer"]{text-align:left}
 div[class*="st-key-nrow"] button p{font-size:14px;color:#14212e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nv-box{background:#fff;border-top:2px solid #14212e;border-bottom:1px solid #c9d2dc}
 .nv-cat{font-size:12px;color:#c8102e;font-weight:700;padding:14px 16px 0}
@@ -989,10 +991,10 @@ def notice_form(me, n=None):
 
 
 def notice_list(me, items):
-    head_l, head_r = st.columns([3, 1], vertical_alignment="bottom")
-    head_l.header("📢 공지사항")
-    if can_edit(me) and head_r.button("✏️ 글쓰기", type="primary", width="stretch"):
-        st.session_state["notice_mode"] = "write"; st.rerun()
+    with st.container(horizontal=True, wrap=False, vertical_alignment="center"):
+        st.header("📢 공지사항", width="stretch")
+        if can_edit(me) and st.button("✏️ 글쓰기", type="primary"):
+            st.session_state["notice_mode"] = "write"; st.rerun()
 
     q = st.text_input("검색", placeholder="🔍 제목·내용 검색", label_visibility="collapsed", key="notice_q")
     if q.strip():
