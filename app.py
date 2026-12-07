@@ -226,23 +226,42 @@ def drop_user_tokens(username):
 
 
 def read_cookie():
+    """서버가 쿠키를 직접 받는 경우(내 PC 실행 등). Streamlit Cloud에서는 쿠키가 전달되지 않아 None이에요."""
     try:
         return st.context.cookies.get(COOKIE_NAME)
     except Exception:
         return None
 
 
-def write_cookie(value, days):
-    """브라우저에 쿠키를 저장(days>0) 또는 삭제(days=0)해요. 화면에는 아무것도 안 보여요."""
-    js = f"""<script>
-var c = "{COOKIE_NAME}={value}; path=/; max-age={int(days * 86400)}; SameSite=Lax";
-try {{ var w = window.parent; w.document.cookie = c + (w.location.protocol === "https:" ? "; Secure" : ""); }}
-catch (e) {{ document.cookie = c; }}
-</script>"""
+def _run_js(js):
+    """보이지 않는 작은 창에서 브라우저 스크립트를 실행해요"""
     if hasattr(st, "iframe"):
         st.iframe(js, height=1)           # 새 Streamlit
     else:
         components.html(js, height=0)     # 예전 Streamlit
+
+
+def write_cookie(value, days):
+    """브라우저에 쿠키를 저장(days>0) 또는 삭제(days=0)해요. 화면에는 아무것도 안 보여요."""
+    _run_js(f"""<script>
+var c = "{COOKIE_NAME}={value}; path=/; max-age={int(days * 86400)}; SameSite=Lax";
+try {{ var w = window.parent; w.document.cookie = c + (w.location.protocol === "https:" ? "; Secure" : ""); }}
+catch (e) {{ document.cookie = c; }}
+</script>""")
+
+
+def cookie_bridge():
+    """Streamlit Cloud용: 브라우저가 쿠키의 열쇠를 읽어 주소(?yt=…)로 앱에 한 번 넘겨줘요.
+    앱은 받자마자 주소에서 지우고(뒤로 가기 기록에도 안 남게 replace 사용) DB와 맞춰 봐요."""
+    _run_js(f"""<script>
+try {{
+  // 작은 창은 바깥 화면을 직접 이동시킬 수 없어서, 바깥 화면 안에 스크립트를 넣어 스스로 이동하게 해요
+  var w = window.parent, s = w.document.createElement("script");
+  s.textContent = 'try{{var m=document.cookie.match(/(?:^|; ){COOKIE_NAME}=([^;]+)/),u=new URL(location.href);' +
+    'if(m&&!u.searchParams.has("yt")){{u.searchParams.set("yt",m[1]);location.replace(u.toString());}}}}catch(e){{}}';
+  w.document.body.appendChild(s);
+}} catch (e) {{}}
+</script>""")
 
 
 def logout():
@@ -811,9 +830,12 @@ def members_page():
 # 8. 화면 시작
 # ─────────────────────────────────────────────
 me = st.session_state.get("user")
+url_tok = st.query_params.get("yt")          # cookie_bridge가 넘겨준 열쇠
+if url_tok:
+    del st.query_params["yt"]                # 주소창에서 바로 지워요
 if not me and not st.session_state.get("no_auto"):
-    # 자동 로그인: 브라우저 쿠키에 열쇠가 있으면 DB와 맞춰 봐요
-    tok = read_cookie()
+    # 자동 로그인: 쿠키(서버가 받은 것) 또는 브라우저가 넘겨준 열쇠를 DB와 맞춰 봐요
+    tok = read_cookie() or url_tok
     if tok:
         me = user_from_token(tok)
         if me:
@@ -821,6 +843,8 @@ if not me and not st.session_state.get("no_auto"):
         else:
             st.session_state.update(no_auto=True, clear_cookie=True)   # 만료·무효 열쇠는 지워요
 if not me:
+    if not st.session_state.get("no_auto") and not url_tok:
+        cookie_bridge()                      # 쿠키에 열쇠가 있으면 브라우저가 한 번 넘겨줌
     login_page()
     st.stop()
 
