@@ -274,6 +274,21 @@ def logout():
 
 
 # ─────────────────────────────────────────────
+# 2-2. 권한
+#   MEMBER_FULL_RIGHTS = True  → 승인된 회원 모두 관리자처럼 남의 사진·댓글·일정·질문·공지까지 쓰기·삭제 가능
+#   MEMBER_FULL_RIGHTS = False → 예전처럼 '자기 글만' 삭제 (공지는 관리자만)
+#   👥 회원 관리(가입 승인·중지·삭제)는 어느 쪽이든 관리자만 해요.
+# ─────────────────────────────────────────────
+MEMBER_FULL_RIGHTS = True
+
+
+def can_edit(me, row=None):
+    if me["admin"] or MEMBER_FULL_RIGHTS:
+        return True
+    return bool(row) and row.get("author_id") == me["username"]
+
+
+# ─────────────────────────────────────────────
 # 3-0. 크리스마스 배경 (로그인 화면 전용) — 그림은 모두 코드로 그려서 외부 파일이 필요 없어요
 # ─────────────────────────────────────────────
 def _tree(x, base, w, h, c="#0f3d2a"):
@@ -624,7 +639,7 @@ def calendar_page(me):
                 if e.get("memo"):
                     st.write(e["memo"])
                 st.caption(f"{e['author']} 작성")
-                if me["admin"] or e.get("author_id") == me["username"]:
+                if can_edit(me, e):
                     if st.button("삭제", key=f"evdel{e['id']}"):
                         db.table("events").delete().eq("id", e["id"]).execute(); st.rerun()
     with right:
@@ -648,12 +663,12 @@ def calendar_page(me):
 
 
 # ─────────────────────────────────────────────
-# 4-2. 공지사항 (쓰기는 관리자만, 읽기는 모두)
+# 4-2. 공지사항 (승인 회원 모두 쓰기·고정·삭제)
 # ─────────────────────────────────────────────
 def notice_page(me):
     st.header("📢 공지사항")
-    if me["admin"]:
-        with st.expander("✏️ 공지 쓰기 (관리자)"):
+    if can_edit(me):
+        with st.expander("✏️ 공지 쓰기"):
             with st.form("notice_add", clear_on_submit=True):
                 title = st.text_input("제목")
                 body = st.text_area("내용", height=160)
@@ -677,7 +692,7 @@ def notice_page(me):
         with st.expander(f"{label}  ·  {date}", expanded=(i == 0)):
             st.write(n.get("body") or "")
             st.caption(f"{n['author']} 작성")
-            if me["admin"]:
+            if can_edit(me, n):
                 b1, b2, _ = st.columns([1, 1, 4])
                 if b1.button("고정 해제" if n.get("pinned") else "📌 고정", key=f"pin{n['id']}"):
                     db.table("notices").update({"pinned": not n.get("pinned")}).eq("id", n["id"]).execute(); st.rerun()
@@ -735,7 +750,7 @@ def photos_page(me):
             cs = comments.get(p["id"], [])
             cnt = f"  ·  💬 {len(cs)}" if cs else ""
             st.caption(f"{p.get('caption') or ''}  ·  {p['author']}{cnt}")
-            if me["admin"] or p.get("author_id") == me["username"]:
+            if can_edit(me, p):
                 if st.button("사진 삭제", key=f"pdel{p['id']}"):
                     db.storage.from_("photos").remove([p["path"]])
                     db.table("photos").delete().eq("id", p["id"]).execute(); st.rerun()   # 댓글도 자동 삭제
@@ -753,7 +768,7 @@ def photo_comments(me, p, cs):
             st.markdown(f"**{html.escape(c['author'])}** · <span style='color:#8a98a8;font-size:12px'>{html.escape(when)}</span>",
                         unsafe_allow_html=True)
             st.write(c["body"])
-            if me["admin"] or c.get("author_id") == me["username"]:
+            if can_edit(me, c):
                 if st.button("댓글 삭제", key=f"pcdel{c['id']}", type="tertiary"):
                     db.table("photo_comments").delete().eq("id", c["id"]).execute(); st.rerun()
         with st.form(f"pc{p['id']}", clear_on_submit=True):
@@ -782,7 +797,7 @@ def qna_page(me):
         tag = "✅ 해결됨" if q["solved"] else "⏳ 답변 대기"
         with st.expander(f"{tag}  |  {q['title']}  —  {q['author']}"):
             st.write(q.get("body") or "")
-            mine = me["admin"] or q.get("author_id") == me["username"]
+            mine = can_edit(me, q)
             if mine:
                 b1, b2, _ = st.columns([1, 1, 4])
                 if b1.button("해결 취소" if q["solved"] else "해결로 표시", key=f"sol{q['id']}"):
@@ -793,6 +808,8 @@ def qna_page(me):
             for a in rows("answers", desc=False, question_id=q["id"]):
                 st.markdown(f"💬 {a['body']}")
                 st.caption(a["author"])
+                if can_edit(me, a) and st.button("답변 삭제", key=f"adel{a['id']}", type="tertiary"):
+                    db.table("answers").delete().eq("id", a["id"]).execute(); st.rerun()
             with st.form(f"ans{q['id']}", clear_on_submit=True):
                 txt = st.text_area("답변 쓰기", key=f"ta{q['id']}")
                 if st.form_submit_button("답변 올리기") and txt.strip():
