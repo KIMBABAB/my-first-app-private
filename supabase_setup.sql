@@ -129,3 +129,21 @@ alter table reactions enable row level security;
 grant all on reactions to service_role;
 grant all on all sequences in schema public to service_role;
 notify pgrst, 'reload schema';
+
+-- ─────────────────────────────────────────────
+-- 💬 일정 댓글 (2026-12-08 추가) — 이 부분만 따로 Run 해도 안전해요
+--   일정을 지우면 그 일정의 댓글도 함께 지워져요.
+-- ─────────────────────────────────────────────
+create table if not exists event_comments (
+  id bigint generated always as identity primary key,
+  event_id bigint not null references events(id) on delete cascade,
+  body text not null,
+  author text not null,
+  author_id text,
+  created_at timestamptz default now()
+);
+create index if not exists event_comments_event_id_idx on event_comments(event_id);
+alter table event_comments enable row level security;
+grant all on event_comments to service_role;
+grant all on all sequences in schema public to service_role;
+notify pgrst, 'reload schema';

@@ -3,6 +3,7 @@ YUNANTAE (Streamlit + Supabase)
 - 로그인: 관리자(Secrets) / 회원(가입 신청 → 관리자 승인)
 - 메뉴: 홈, 공지사항, 공유 달력(날짜 칸을 누르면 그날 일정 창), 사진첩(앨범·댓글), Q&A, (관리자) 회원 관리
 - 😆 이모티콘 반응: 공지·일정·사진에 웃겨요/좋아요/최고예요/놀라워요/슬퍼요/눈물나요 (reactions 표)
+- 💬 일정 댓글: 홈 '다가오는 일정'이나 달력에서 일정을 누르면 댓글·반응을 남길 수 있어요 (event_comments 표)
 - 🔔 알림: 누가 글·댓글을 쓰면 다른 회원 화면에 알림(팝업 + 종 모양 숫자)이 떠요 (notifications 표)
 - 자동 로그인: '로그인 상태 유지'를 켜면 30일 동안 다시 로그인하지 않아도 돼요 (브라우저 쿠키 + login_tokens 표)
 - 자료는 Supabase(무료 DB + 파일 저장소)에 저장돼서 앱이 재시작돼도 사라지지 않아요.
@@ -532,6 +533,64 @@ def reaction_bar(me, target, tid, rs, where=""):
 
 
 # ─────────────────────────────────────────────
+# 2-6. 💬 일정 댓글 (2026-12-08 추가)
+#   - 홈 '다가오는 일정'의 일정을 누르면 창이 열리고, 거기서 😆 반응과 💬 댓글을 남길 수 있어요.
+#   - 📅 달력의 일정 카드에도 같은 댓글이 보여요.
+#   - event_comments 표에 저장해요 (일정을 지우면 댓글도 함께 지워짐). 표가 없으면 댓글만 숨겨요.
+# ─────────────────────────────────────────────
+def load_event_comments(ids):
+    """여러 일정의 댓글을 한 번에 → {일정 번호: [댓글, …]} / 표가 없으면 None"""
+    ids = [i for i in ids if i is not None]
+    if not ids:
+        return {}
+    try:
+        data = (db.table("event_comments").select("*").in_("event_id", ids)
+                .order("created_at").execute().data or [])
+    except Exception:
+        return None
+    out = {}
+    for c in data:
+        out.setdefault(c["event_id"], []).append(c)
+    return out
+
+
+@st.fragment
+def event_comments(me, ev, where, boxed=True):
+    """일정 한 개의 댓글 목록 + 쓰기. 이 부분만 다시 그려서(@st.fragment) 창이 닫히지 않아요.
+    boxed=True면 '💬 댓글' 접기 상자 안에, False면(홈 일정 창) 바로 펼쳐서 보여 줘요."""
+    cs = load_event_comments([ev["id"]])
+    if cs is None:              # event_comments 표가 없으면 댓글만 숨겨요
+        return
+    cs = cs.get(ev["id"], [])
+    box = st.expander("💬 댓글 보기 · 쓰기") if boxed else st.container()
+    with box:
+        if not boxed:
+            st.markdown(f"**💬 댓글 {len(cs)}개**")
+        if not cs:
+            st.caption("첫 댓글을 남겨 보세요.")
+        for c in cs:
+            when = dt.datetime.fromisoformat(str(c.get("created_at")).replace("Z", "+00:00")).astimezone(KST) \
+                if c.get("created_at") else None
+            with st.container(key=f"evc_{where}_{c['id']}"):
+                st.markdown(f"**{html.escape(c['author'])}** · <span style='color:#8a98a8;font-size:12px'>"
+                            f"{when:%m/%d %H:%M}</span>" if when else f"**{html.escape(c['author'])}**",
+                            unsafe_allow_html=True)
+                st.write(c["body"])
+                if can_edit(me, c):
+                    if st.button("댓글 삭제", key=f"ecdel{where}{c['id']}", type="tertiary"):
+                        db.table("event_comments").delete().eq("id", c["id"]).execute()
+                        st.rerun(scope="fragment")
+        with st.form(f"ec{where}{ev['id']}", clear_on_submit=True, border=False):
+            c1, c2 = st.columns([5, 1], vertical_alignment="bottom")
+            txt = c1.text_input("댓글", placeholder="댓글을 적어 보세요", label_visibility="collapsed")
+            if c2.form_submit_button("등록", width="stretch") and txt.strip():
+                db.table("event_comments").insert({"event_id": ev["id"], "body": txt.strip()[:500],
+                                                   "author": me["name"], "author_id": me["username"]}).execute()
+                notify(me, "📅 달력", f"일정 '{_short(ev['title'], 15)}'에 댓글: {_short(txt)}")
+                st.rerun(scope="fragment")
+
+
+# ─────────────────────────────────────────────
 # 3-0. 크리스마스 배경 (로그인 화면 전용) — 그림은 모두 코드로 그려서 외부 파일이 필요 없어요
 # ─────────────────────────────────────────────
 def _tree(x, base, w, h, c="#0f3d2a"):
@@ -804,6 +863,69 @@ def weather_block():
                 unsafe_allow_html=True)
 
 
+# 🏠 홈 '다가오는 일정' 카드 — 카드를 누르면 그 일정 창(😆 반응 · 💬 댓글)이 열려요
+HOME_EV_CSS = """<style>
+.hev{display:flex;gap:12px;align-items:flex-start;background:#fff;border:1px solid #d5dde6;border-left:5px solid #1d6fd8;
+  border-radius:10px;padding:10px 12px;margin-bottom:8px;cursor:pointer;transition:background .15s,box-shadow .15s;
+  font-family:"Source Sans Pro","Noto Sans KR",sans-serif}
+.hev:hover{background:#f3f7fd;box-shadow:0 0 0 2px #9bbcf0}
+.hev .hb{min-width:62px;text-align:center}
+.hev .hbg{color:#fff;border-radius:999px;font-size:13px;font-weight:700;padding:2px 0}
+.hev .hd{font-size:12px;color:#5a6b7d;margin-top:4px}
+.hev .ht{font-weight:700;color:#14212e;font-size:15px}
+.hev .hm{color:#5a6b7d;font-size:13px;margin-top:2px;white-space:pre-wrap}
+.hev .ha{color:#8a98a8;font-size:12px;margin-top:2px}
+.hev .hc{color:#c8102e;font-weight:600}
+</style>"""
+LIST_CLICK_JS = """
+export default function (component) {
+  const { data, setTriggerValue, parentElement } = component;
+  let box = parentElement.querySelector(".ytlist");
+  if (!box) { box = document.createElement("div"); box.className = "ytlist"; parentElement.appendChild(box); }
+  box.innerHTML = data;
+  box.querySelectorAll("[data-ev]").forEach(function (el) {
+    el.onclick = function () { setTriggerValue("ev", el.getAttribute("data-ev")); };
+  });
+}
+"""
+try:
+    _list_click = st.components.v2.component("yt_list_click", js=LIST_CLICK_JS)
+except Exception:
+    _list_click = None
+
+
+@st.dialog("📅 일정", width="medium", on_dismiss="rerun")   # 창을 닫으면 홈의 반응·댓글 수도 새로 그려요
+def event_dialog(me, ev_id):
+    found = rows("events", id=ev_id)
+    if not found:
+        st.info("이 일정은 지워졌어요.")
+        return
+    e = found[0]
+    d = dt.date.fromisoformat(e["ev_date"])
+    left_days = (d - dt.datetime.now(KST).date()).days
+    badge = "오늘" if left_days == 0 else ("내일" if left_days == 1 else (f"D-{left_days}" if left_days > 0 else f"D+{-left_days}"))
+    st.markdown(f"<div style='color:#5a6b7d;font-size:14px'>{d.year}년 {d.month}월 {d.day}일 ({WEEK[d.weekday()]}) · "
+                f"<b style='color:#c8102e'>{badge}</b></div>"
+                f"<div style='font-size:20px;font-weight:700;color:#14212e;margin:2px 0 4px'>"
+                f"{html.escape(e.get('ev_time') or '종일')} · {html.escape(e['title'])}</div>", unsafe_allow_html=True)
+    if e.get("memo"):
+        st.write(e["memo"])
+    st.caption(f"{e['author']} 작성")
+    rx = load_reactions("event", [e["id"]])
+    reaction_bar(me, "event", e["id"], None if rx is None else rx.get(e["id"], []), "home")
+    c1, c2 = st.columns(2)
+    if c1.button("📅 달력에서 보기", key=f"evgo{e['id']}", width="stretch"):
+        st.session_state.update(goto_menu="📅 달력", cal_month=d.replace(day=1))
+        st.rerun()
+    if can_edit(me, e):
+        if c2.button("🗑 일정 삭제", key=f"evdelh{e['id']}", width="stretch"):
+            db.table("events").delete().eq("id", e["id"]).execute()
+            drop_reactions("event", [e["id"]])
+            st.toast("일정을 지웠어요.", icon="🗑"); st.rerun()
+    st.markdown("<hr style='margin:6px 0 2px;border:none;border-top:1px solid #e3e8ee'>", unsafe_allow_html=True)
+    event_comments(me, e, "home", boxed=False)
+
+
 def home_page(me):
     today = dt.datetime.now(KST).date()
     st.markdown(f"<div style='font-size:16px;font-weight:600;color:#14212e;margin:-8px 0 2px'>👋 {html.escape(me['name'])}님, 반가워요! "
@@ -824,21 +946,39 @@ def home_page(me):
         evs.sort(key=lambda e: (e["ev_date"], e.get("ev_time") or ""))
         if not evs:
             st.info(f"앞으로 {n}일 안에는 일정이 없어요. 📅 달력에서 일정을 적어 보세요.")
-        for e in evs[:15]:
+        shown = evs[:15]
+        ids = [e["id"] for e in shown]
+        rx = load_reactions("event", ids) or {}
+        cm = load_event_comments(ids) or {}
+        cards = []
+        for e in shown:
             d = dt.date.fromisoformat(e["ev_date"])
             left_days = (d - today).days
             badge = "오늘" if left_days == 0 else ("내일" if left_days == 1 else f"D-{left_days}")
             color = "#c8102e" if left_days <= 1 else ("#e08a00" if left_days <= 7 else "#1d6fd8")
-            memo = f"<div style='color:#5a6b7d;font-size:13px;margin-top:2px'>{html.escape(e['memo'])}</div>" if e.get("memo") else ""
-            st.markdown(
-                f"<div style='display:flex;gap:12px;align-items:flex-start;background:#fff;border:1px solid #d5dde6;"
-                f"border-left:5px solid {color};border-radius:10px;padding:10px 12px;margin-bottom:8px'>"
-                f"<div style='min-width:62px;text-align:center'><div style='background:{color};color:#fff;border-radius:999px;"
-                f"font-size:13px;font-weight:700;padding:2px 0'>{badge}</div>"
-                f"<div style='font-size:12px;color:#5a6b7d;margin-top:4px'>{d.month}/{d.day} ({WEEK[d.weekday()]})</div></div>"
-                f"<div><div style='font-weight:700;color:#14212e'>{html.escape(e.get('ev_time') or '종일')} · {html.escape(e['title'])}</div>"
-                f"{memo}<div style='color:#8a98a8;font-size:12px'>{html.escape(e['author'])} 작성</div></div></div>",
-                unsafe_allow_html=True)
+            memo = f"<div class='hm'>{html.escape(e['memo'])}</div>" if e.get("memo") else ""
+            # 반응·댓글 수 한 줄 (예: 😍 2 👍 1 · 💬 3)
+            counts = [f"{emo} {k}" for emo, _ in REACTIONS
+                      if (k := sum(1 for r in rx.get(e["id"], []) if r["emoji"] == emo))]
+            if cm.get(e["id"]):
+                counts.append(f"💬 {len(cm[e['id']])}")
+            info = (" · ".join(counts) + " · ") if counts else ""
+            cards.append(f"<div class='hev' data-ev='{e['id']}' style='border-left-color:{color}' title='눌러서 댓글·반응 남기기'>"
+                      f"<div class='hb'><div class='hbg' style='background:{color}'>{badge}</div>"
+                      f"<div class='hd'>{d.month}/{d.day} ({WEEK[d.weekday()]})</div></div>"
+                      f"<div class='hx'><div class='ht'>{html.escape(e.get('ev_time') or '종일')} · {html.escape(e['title'])}</div>"
+                      f"{memo}<div class='ha'>{html.escape(e['author'])} 작성 · <span class='hc'>{info}눌러서 댓글·반응 ›</span></div>"
+                      f"</div></div>")
+        if shown and _list_click:
+            res = _list_click(data=HOME_EV_CSS + "".join(cards), key=f"homeev{n}", on_ev_change=lambda: None)
+            clicked = getattr(res, "ev", None)
+            if clicked:
+                event_dialog(me, int(clicked))
+        elif shown:      # 예전 Streamlit(v2 없음): 그림 + 아래 작은 버튼
+            for e, card in zip(shown, cards):
+                st.markdown(HOME_EV_CSS + card, unsafe_allow_html=True)
+                if st.button("💬 댓글·반응", key=f"hev{e['id']}", type="tertiary"):
+                    event_dialog(me, e["id"])
         if len(evs) > 15:
             st.caption(f"외 {len(evs) - 15}개 일정은 📅 달력에서 볼 수 있어요.")
 
@@ -1014,7 +1154,7 @@ except Exception:
 
 
 def day_events(me, day, where):
-    """그 날짜의 일정 카드들 (메모 · 작성자 · 😆 반응 · 삭제). where는 버튼 이름이 겹치지 않게 붙이는 표시"""
+    """그 날짜의 일정 카드들 (메모 · 작성자 · 😆 반응 · 💬 댓글 · 삭제). where는 버튼 이름이 겹치지 않게 붙이는 표시"""
     day_evs = rows("events", order="ev_time", desc=False, ev_date=day.isoformat())
     if not day_evs:
         st.info("이 날은 일정이 없어요.")
@@ -1027,6 +1167,7 @@ def day_events(me, day, where):
                 st.write(e["memo"])
             st.caption(f"{e['author']} 작성")
             reaction_bar(me, "event", e["id"], None if rx is None else rx.get(e["id"], []), where)
+            event_comments(me, e, where)
             if can_edit(me, e):
                 if st.button("삭제", key=f"evdel{where}{e['id']}", type="tertiary"):
                     db.table("events").delete().eq("id", e["id"]).execute()
