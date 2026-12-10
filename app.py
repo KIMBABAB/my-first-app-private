@@ -675,6 +675,9 @@ def christmas_svg():
 
 
 BG_IMAGE = "bg.webp"      # 배경 사진 (GitHub에 같은 이름으로 올리면 바뀜, 없으면 그림(SVG) 배경)
+BG_DIM = 0.0              # 배경 사진 어둡게 (0 = 원본 그대로, 0.3 = 조금 어둡게)
+CARD_ALPHA = 0.55         # 앱 내용 흰 판 진하기 (1 = 완전 흰색, 0.4 = 배경이 많이 보임)
+LOGIN_ALPHA = 0.45        # 로그인 상자 진하기
 
 
 @st.cache_data(show_spinner=False)
@@ -693,7 +696,7 @@ def christmas_css(mode="login"):
     """mode='login': 가운데 작은 유리 카드 / mode='app': 넓은 밝은 카드(달력·표가 잘 보이게)"""
     photo = bg_image_url()
     if photo:   # 사진 배경 + 살짝 어둡게(글자가 잘 보이게)
-        stapp = (f'[data-testid="stApp"]{{background:linear-gradient(rgba(6,21,46,.25),rgba(6,21,46,.35)),'
+        stapp = (f'[data-testid="stApp"]{{background:linear-gradient(rgba(6,21,46,{BG_DIM}),rgba(6,21,46,{BG_DIM})),'
                  f'url("{photo}") 30% 60% / cover no-repeat fixed, #1a1410}}')
     else:
         stapp = f'[data-testid="stApp"]{{background:url("{christmas_svg()}") center bottom / cover no-repeat fixed, #06152e}}'
@@ -713,20 +716,26 @@ def christmas_css(mode="login"):
     if mode == "login":
         card = """
 .block-container{position:relative;z-index:1;max-width:520px;margin-top:4vh;padding:28px 28px 20px;
-  background:rgba(8,26,52,.62);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+  background:rgba(8,26,52,LOGIN_A);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);
   border:1px solid rgba(255,255,255,.22);border-radius:22px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
 .block-container, .block-container p, .block-container label, .block-container h1, .block-container span{color:#fff !important}
+.block-container label, .block-container [data-testid="stCaptionContainer"]{text-shadow:0 1px 3px rgba(0,0,0,.6)}
 .block-container [data-baseweb="tab"] p{color:#e8f0ff !important}
 .block-container input{color:#111 !important}
 """
     else:
         card = """
 .block-container{position:relative;z-index:1;max-width:1200px;margin:2vh auto 4vh;padding:20px 26px 28px;
-  background:rgba(255,255,255,.93);border-radius:20px;border-top:6px solid #c8102e;
-  box-shadow:0 18px 50px rgba(0,0,0,.35)}
+  background:rgba(255,255,255,CARD_A);border-radius:20px;border-top:6px solid #c8102e;
+  box-shadow:0 18px 50px rgba(0,0,0,.25)}
+/* 흰 판 위에 바로 놓인 제목·글자는 하얀 빛 테두리로 또렷하게 */
+.block-container h1,.block-container h2,.block-container h3,.block-container [data-testid="stCaptionContainer"],
+.block-container [data-testid="stMarkdownContainer"]>p{text-shadow:0 0 4px #fff,0 0 8px #fff,0 0 2px #fff}
 .block-container, .block-container p, .block-container label, .block-container span, .block-container h1,
 .block-container h2, .block-container h3, .block-container li{color:#14212e}
 @media (max-width:640px){.block-container{margin:0;padding:14px 10px 20px;border-radius:0}}
+.block-container [data-testid="stExpander"] details,.block-container [data-testid="stVerticalBlockBorderWrapper"],
+.block-container [data-testid="stForm"],.block-container [data-testid="stDataFrame"]{background:rgba(255,255,255,.92) !important}
 .block-container{color-scheme:light}
 .block-container input,.block-container textarea,.block-container [data-baseweb="select"]>div,
 .block-container [data-baseweb="input"],.block-container [data-baseweb="textarea"],.block-container [data-baseweb="base-input"]{
@@ -743,6 +752,7 @@ def christmas_css(mode="login"):
 .block-container [data-testid="stForm"]{background:#fff;border-color:#d5dde6}
 .block-container code{background:#eef2f7;color:#14212e}
 """
+    card = card.replace("CARD_A", str(CARD_ALPHA)).replace("LOGIN_A", str(LOGIN_ALPHA))
     return "<style>" + bg + card + "</style>"
 
 
