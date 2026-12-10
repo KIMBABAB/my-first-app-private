@@ -678,6 +678,33 @@ BG_IMAGE = "bg.webp"      # 배경 사진 (GitHub에 같은 이름으로 올리�
 BG_DIM = 0.0              # 배경 사진 어둡게 (0 = 원본 그대로, 0.3 = 조금 어둡게)
 CARD_ALPHA = 0.55         # 앱 내용 흰 판 진하기 (1 = 완전 흰색, 0.4 = 배경이 많이 보임)
 LOGIN_ALPHA = 0.45        # 로그인 상자 진하기
+GLASS_MODE = True         # True = 흰 판 없이 사진 위에 바로 글자(흰 글씨 + 그림자), 카드·표만 하얗게 / False = 예전 반투명 흰 판
+# 사진 위 글자 디자인 (GLASS_MODE). 하얀 바탕이 필요한 상자는 key가 card_ 로 시작하는 테두리 상자(st-key-card_…)
+GLASS_CSS = """
+.block-container{background:transparent !important;box-shadow:none !important;border-top:none !important}
+.block-container :is(h1,h2,h3,h4),
+.block-container [data-testid="stMarkdownContainer"]>:is(p,ul,ol),
+.block-container [data-testid="stMarkdownContainer"]>:is(p,ul,ol) *,
+.block-container [data-testid="stCaptionContainer"],.block-container [data-testid="stCaptionContainer"] *,
+.block-container [data-testid="stWidgetLabel"] *,
+.block-container [data-testid="stBaseButton-tertiary"],.block-container [data-testid="stBaseButton-tertiary"] *{
+  color:#fff !important;text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 8px rgba(0,0,0,.75) !important}
+.block-container :is(div[class*="st-key-card_"],div[class*="st-key-nrow"],[data-testid="stExpander"],[data-testid="stForm"],[data-testid="stAlert"],
+  button:not([data-testid="stBaseButton-tertiary"]),[data-baseweb="select"],[data-testid="stDataFrame"])
+  :is(h1,h2,h3,h4,p,ul,ol,li,span,label,small,strong,b,em,a,[data-testid="stCaptionContainer"]){
+  color:#14212e !important;text-shadow:none !important}
+.block-container :is(div[class*="st-key-card_"],div[class*="st-key-nrow"],[data-testid="stExpander"],[data-testid="stForm"]) [data-testid="stCaptionContainer"] *{color:#5b6b7a !important}
+.block-container div[class*="st-key-card_"]{background:rgba(255,255,255,.9);border-radius:.6rem}
+.block-container [data-testid="stExpander"] details{background:rgba(255,255,255,.93) !important}
+.block-container [data-testid="stForm"]{background:rgba(255,255,255,.93) !important}
+.block-container hr{border-color:rgba(255,255,255,.5)}
+.block-container :is(h1,h2,h3,h4) *{color:#fff !important;text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 8px rgba(0,0,0,.75) !important}
+.block-container [data-testid="stButtonGroup"] button{background:rgba(255,255,255,.95) !important}
+.block-container [data-testid="stButtonGroup"] button[aria-checked="true"]{background:#c8102e !important;border-color:#c8102e !important}
+.block-container [data-testid="stButtonGroup"] button[aria-checked="true"] *{color:#fff !important}
+.block-container [data-testid] button[data-testid^="stBaseButton-primary"] :is(p,span,div){color:#fff !important;text-shadow:none !important}
+.yt-onphoto,.yt-onphoto *{color:#fff !important;text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 8px rgba(0,0,0,.75) !important}
+"""
 
 
 @st.cache_data(show_spinner=False)
@@ -753,6 +780,8 @@ def christmas_css(mode="login"):
 .block-container code{background:#eef2f7;color:#14212e}
 """
     card = card.replace("CARD_A", str(CARD_ALPHA)).replace("LOGIN_A", str(LOGIN_ALPHA))
+    if mode != "login" and photo and GLASS_MODE:
+        card += GLASS_CSS
     return "<style>" + bg + card + "</style>"
 
 
@@ -958,7 +987,7 @@ def event_dialog(me, ev_id):
 
 def home_page(me):
     today = dt.datetime.now(KST).date()
-    st.markdown(f"<div style='font-size:16px;font-weight:600;color:#14212e;margin:-8px 0 2px'>👋 {html.escape(me['name'])}님, 반가워요! "
+    st.markdown(f"<div class='yt-onphoto' style='font-size:16px;font-weight:600;color:#14212e;margin:-8px 0 2px'>👋 {html.escape(me['name'])}님, 반가워요! "
                 f"<span style='font-size:13px;font-weight:400;color:#5a6b7d'>오늘은 {today.month}월 {today.day}일 "
                 f"({WEEK[today.weekday()]})</span></div>", unsafe_allow_html=True)
     weather_block()
@@ -1022,7 +1051,7 @@ def home_page(me):
         if not items:
             st.info("아직 공지가 없어요.")
         for nt in items[:3]:
-            with st.container(border=True):
+            with st.container(border=True, key=f"card_hn{nt['id']}"):
                 if st.button(f"{'📌 ' if nt.get('pinned') else ''}{nt['title']}", key=f"hn{nt['id']}", type="tertiary"):
                     st.session_state.update(goto_menu="📢 공지사항", notice_id=nt["id"]); st.rerun()   # 누르면 공지 본문으로
                 body = (nt.get("body") or "")
@@ -1035,10 +1064,10 @@ def home_page(me):
 CAL_CSS = """
 <style>
 .mcal{width:100%;border-collapse:separate;border-spacing:3px;table-layout:fixed}
-.mcal th{font-size:13px;padding:4px 0;color:#555}
+.mcal th{font-size:13px;padding:4px 0;color:#555;background:rgba(255,255,255,.92);border-radius:6px}
 .mcal th.sun,.mcal td.sun .dn{color:#e0245e}.mcal th.sat,.mcal td.sat .dn{color:#1d6fd8}
 .mcal td{vertical-align:top;height:92px;background:#f4f7fb;border-radius:8px;padding:4px 5px;overflow:hidden}
-.mcal td.out{opacity:.35}
+.mcal td.out{background:#e3e8ee}.mcal td.out *{opacity:.45}
 .mcal td.today{outline:2px solid #1d6fd8}
 .mcal td[data-day]{cursor:pointer;transition:background .15s,box-shadow .15s}
 .mcal td[data-day]:hover{background:#e6eefb;box-shadow:inset 0 0 0 2px #9bbcf0}
@@ -1191,7 +1220,7 @@ def day_events(me, day, where):
         return
     rx = load_reactions("event", [e["id"] for e in day_evs])
     for e in day_evs:
-        with st.container(border=True):
+        with st.container(border=True, key=f"card_ev{where}{e['id']}"):
             st.markdown(f"**{e.get('ev_time') or '종일'} · {e['title']}**")
             if e.get("memo"):
                 st.write(e["memo"])
@@ -1323,6 +1352,7 @@ div[class*="st-key-nrow"] button p{font-size:14px;color:#14212e;white-space:nowr
 .nv-meta b{color:#14212e;font-weight:600;margin-right:4px}
 .nv-body{padding:22px 16px 30px;font-size:15px;line-height:1.75;color:#14212e;min-height:160px;word-break:break-all}
 .nv-nav{font-size:13px;color:#5a6b7d}
+div[class*="st-key-nrow_nav"]{min-height:40px;align-items:center}
 </style>"""
 
 
@@ -1597,7 +1627,7 @@ def album_list(me, albums, pics):
     cols = st.columns(3)
     for i, a in enumerate(cards):
         ps = count.get(a["id"], [])
-        with cols[i % 3].container(border=True):
+        with cols[i % 3].container(border=True, key=f"card_al{a['id']}"):
             if ps:
                 try:
                     st.image(photo_bytes(ps[0]["path"]), width="stretch")   # 가장 최근 사진이 표지
@@ -1689,7 +1719,7 @@ def album_photos(me, album, pics, albums):
 
     cols = st.columns(3)
     for i, p in enumerate(pics):
-        with cols[i % 3].container(border=True):
+        with cols[i % 3].container(border=True, key=f"card_ph{p['id']}"):
             data = None
             try:
                 data = photo_bytes(p["path"])
@@ -1796,7 +1826,7 @@ def members_page():
     if not users:
         st.info("아직 가입 신청이 없어요.")
     for u in users:
-        with st.container(border=True):
+        with st.container(border=True, key=f"card_u{u['username']}"):
             a, b = st.columns([3, 2])
             a.markdown(f"**{u['name']}** ({u['username']})  ·  {label.get(u['status'], u['status'])}")
             with b:
@@ -1887,7 +1917,7 @@ if st.session_state.get("_last_menu") != menu:      # 메뉴를 새로 누르면
 # 메뉴 아래 구분선은 없앴어요 (메뉴와 내용 사이 공백을 최소로)
 
 if menu_fold.get(menu, False):
-    st.markdown("<div style='font-size:13px;color:#4a5866;text-align:center;padding:2px 0'>"
+    st.markdown("<div class='yt-onphoto' style='font-size:13px;color:#4a5866;text-align:center;padding:2px 0'>"
                 f"📂 <b>{menu}</b> 내용을 접었어요 · 오른쪽 위 <b>🔽 펼치기</b>를 누르면 다시 보여요</div>",
                 unsafe_allow_html=True)
     st.stop()
