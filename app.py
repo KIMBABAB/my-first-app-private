@@ -674,10 +674,30 @@ def christmas_svg():
     return "data:image/svg+xml;charset=utf-8," + quote(svg)
 
 
+BG_IMAGE = "bg.webp"      # 배경 사진 (GitHub에 같은 이름으로 올리면 바뀜, 없으면 그림(SVG) 배경)
+
+
+@st.cache_data(show_spinner=False)
+def bg_image_url():
+    """배경 사진을 화면에 바로 넣을 수 있는 data 주소로 (없으면 빈 값)"""
+    import base64, os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), BG_IMAGE)
+    try:
+        with open(path, "rb") as f:
+            return "data:image/webp;base64," + base64.b64encode(f.read()).decode()
+    except OSError:
+        return ""
+
+
 def christmas_css(mode="login"):
     """mode='login': 가운데 작은 유리 카드 / mode='app': 넓은 밝은 카드(달력·표가 잘 보이게)"""
-    bg = f"""
-[data-testid="stApp"]{{background:url("{christmas_svg()}") center bottom / cover no-repeat fixed, #06152e}}
+    photo = bg_image_url()
+    if photo:   # 사진 배경 + 살짝 어둡게(글자가 잘 보이게)
+        stapp = (f'[data-testid="stApp"]{{background:linear-gradient(rgba(6,21,46,.25),rgba(6,21,46,.35)),'
+                 f'url("{photo}") 30% 60% / cover no-repeat fixed, #1a1410}}')
+    else:
+        stapp = f'[data-testid="stApp"]{{background:url("{christmas_svg()}") center bottom / cover no-repeat fixed, #06152e}}'
+    bg = stapp + f"""
 [data-testid="stHeader"]{{background:transparent}}
 [data-testid="stApp"]::before{{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
   background-image:radial-gradient(3px 3px at 20px 30px,#fff,transparent),radial-gradient(2px 2px at 80px 120px,#fff,transparent),
