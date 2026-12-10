@@ -1855,20 +1855,28 @@ st.markdown("""
 div[data-testid="stSegmentedControl"] button{min-height:44px;font-size:15px}
 </style>""", unsafe_allow_html=True)
 update_ticker()                         # 📣 맨 위: 최근 업데이트 흐르는 띠
+menu_list = ["🏠 홈", "📢 공지사항", "📅 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
+goto = st.session_state.pop("goto_menu", None)      # 🔔 알림을 눌렀을 때 그 메뉴로 이동
+if goto in menu_list:
+    st.session_state["menu"] = goto
+# 🔼 메뉴별 접기: 메뉴마다 내용을 접어 두고 배경 사진을 크게 볼 수 있어요 (접힌 상태는 메뉴마다 따로 기억)
+cur_menu = st.session_state.get("menu") or menu_list[0]
+menu_fold = st.session_state.setdefault("menu_fold", {})
 # 한 줄 가로 배치: 왼쪽 YUNANTAE, 오른쪽 위 작은 🔔·로그아웃 (휴대폰에서도 줄이 나뉘지 않게 wrap=False)
 with st.container(horizontal=True, wrap=False, vertical_alignment="center", gap="small"):
     st.markdown(f"<div style='white-space:nowrap'>{rainbow(size=28, shadow=False)}</div>",
                 unsafe_allow_html=True, width="stretch")
     with st.container(horizontal=True, wrap=False, width="content", vertical_alignment="center", gap="small"):
         notif_bell(me)                      # 🔔과 로그아웃을 오른쪽 끝에 붙여서 묶어요
+        _folded = menu_fold.get(cur_menu, False)
+        if st.button("🔽 펼치기" if _folded else "🔼 접기", type="tertiary", key="fold_btn",
+                     help="이 메뉴 내용을 접어 배경 사진을 크게 봐요 · 다시 누르면 펼쳐져요 (메뉴마다 따로 기억)"):
+            menu_fold[cur_menu] = not _folded
+            st.rerun()
         if st.button("로그아웃", type="tertiary", key="logout_btn",
                      help=f"{me['name']}님 로그아웃 · 이 기기의 자동 로그인도 함께 풀려요"):
             logout()
 
-menu_list = ["🏠 홈", "📢 공지사항", "📅 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
-goto = st.session_state.pop("goto_menu", None)      # 🔔 알림을 눌렀을 때 그 메뉴로 이동
-if goto in menu_list:
-    st.session_state["menu"] = goto
 menu = st.segmented_control("메뉴", menu_list, default=None if "menu" in st.session_state else menu_list[0], required=True,
                             key="menu", label_visibility="collapsed", width="stretch")
 menu = menu or menu_list[0]
@@ -1877,6 +1885,12 @@ if st.session_state.get("_last_menu") != menu:      # 메뉴를 새로 누르면
         st.session_state.update(notice_id=None, notice_mode=None, album=None)
     st.session_state["_last_menu"] = menu
 # 메뉴 아래 구분선은 없앴어요 (메뉴와 내용 사이 공백을 최소로)
+
+if menu_fold.get(menu, False):
+    st.markdown("<div style='font-size:13px;color:#4a5866;text-align:center;padding:2px 0'>"
+                f"📂 <b>{menu}</b> 내용을 접었어요 · 오른쪽 위 <b>🔽 펼치기</b>를 누르면 다시 보여요</div>",
+                unsafe_allow_html=True)
+    st.stop()
 
 try:
     if menu.startswith("🏠"):
