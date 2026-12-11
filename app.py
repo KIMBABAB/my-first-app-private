@@ -1882,6 +1882,10 @@ st.markdown(RX_CSS, unsafe_allow_html=True)            # 😆 반응 버튼 모�
 st.markdown("""
 <style>
 .block-container{padding-top:1.2rem}
+@media (max-width:640px){   /* 휴대폰: 제목·🔔·접기·로그아웃이 한 줄에 겹치지 않게 조금 작게 */
+  .ytl:not(.glow){font-size:21px !important;letter-spacing:.02em !important}
+  .block-container [data-testid="stBaseButton-tertiary"] p{font-size:13px}
+}
 div[data-testid="stSegmentedControl"] button{min-height:44px;font-size:15px}
 </style>""", unsafe_allow_html=True)
 update_ticker()                         # 📣 맨 위: 최근 업데이트 흐르는 띠
