@@ -8,6 +8,7 @@ YUNANTAE (Streamlit + Supabase)
 - 자동 로그인: '로그인 상태 유지'를 켜면 30일 동안 다시 로그인하지 않아도 돼요 (브라우저 쿠키 + login_tokens 표)
 - 자료는 Supabase(무료 DB + 파일 저장소)에 저장돼서 앱이 재시작돼도 사라지지 않아요.
 """
+import base64
 import calendar
 import datetime as dt
 import hashlib
@@ -19,7 +20,6 @@ import secrets
 import uuid
 
 import streamlit as st
-import streamlit.components.v1 as components
 from supabase import create_client
 
 st.set_page_config(page_title="YUNANTAE", page_icon="🎄", layout="wide", initial_sidebar_state="collapsed")
@@ -89,7 +89,10 @@ def setup_error(msg, detail=""):
 
 @st.cache_resource
 def get_db(url, key):
-    return create_client(url, key)
+    """연결은 서버에서 한 번만 만들고, 그때 실제로 한 번 접속해 봐요 (매 화면마다 다시 확인하지 않아요)"""
+    c = create_client(url, key)
+    c.table("users").select("id").limit(1).execute()
+    return c
 
 
 URL, KEY = clean_url(secret("SUPABASE_URL")), secret("SUPABASE_KEY")
@@ -103,7 +106,6 @@ def is_public_key(k):
     if k.startswith("sb_publishable_"):
         return True
     try:
-        import base64
         return k.startswith("eyJ") and '"anon"' in base64.urlsafe_b64decode(k.split(".")[1] + "==").decode("utf-8", "ignore")
     except Exception:
         return False
@@ -116,7 +118,6 @@ if is_public_key(KEY):
 
 try:
     db = get_db(URL, KEY)
-    db.table("users").select("id").limit(1).execute()      # 실제로 한 번 접속해 보기
 except Exception as e:
     text = str(e)
     if "42501" in text or "permission denied" in text:
@@ -245,10 +246,7 @@ def read_cookie():
 
 def _run_js(js, height=None):
     """작은 창(iframe)에서 브라우저 스크립트를 실행해요. height를 안 주면 보이지 않게 해요."""
-    if hasattr(st, "iframe"):
-        st.iframe(js, height=height or 1, width="stretch" if height else 1)   # 새 Streamlit (보이지 않는 창은 폭도 1px)
-    else:
-        components.html(js, height=height or 0)      # 예전 Streamlit
+    st.iframe(js, height=height or 1, width="stretch" if height else 1)   # 보이지 않는 창은 폭도 1px
 
 
 def write_cookie(value, days):
@@ -302,7 +300,7 @@ def can_edit(me, row=None):
 # 2-3. 🔔 알림
 #   - 누가 공지·일정·사진·댓글·질문·답변을 쓰면 notifications 표에 한 줄 남겨요.
 #   - 로그인해 있는 다른 사람 화면은 30초마다 새 알림을 확인해서 팝업(토스트)으로 보여 줘요.
-#   - 상단 🔔 버튼에 '안 읽은 알림' 숫자가 뜨고, 누르면 목록 → 눌러서 그 메뉴로 바로 이동.
+#   - 상단 🔔 버튼에 '안 읽은 알림' 숫자가 뜨고, 🔔을 열면 모두 읽음(숫자 사라짐) → 하나를 누르면 그 메뉴로 이동 + 창 닫힘.
 #   - 어디까지 읽었는지는 사람마다 notif_seen 표에 저장해요 (다른 기기에서도 이어져요).
 #   - 표가 없으면 알림만 조용히 꺼지고 나머지 기능은 그대로 돼요.
 # ─────────────────────────────────────────────
@@ -315,6 +313,7 @@ def notify(me, menu, msg):
     try:
         db.table("notifications").insert({"menu": menu, "message": msg[:120], "author": me["name"],
                                           "author_id": me["username"]}).execute()
+        _ticker_items.clear()            # 📣 띠도 바로 새 소식으로
         if secrets.randbelow(20) == 0:   # 가끔 한 번씩 오래된 알림 청소
             old = (_now_utc() - dt.timedelta(days=NOTIF_KEEP_DAYS)).isoformat()
             db.table("notifications").delete().lt("created_at", old).execute()
@@ -338,22 +337,38 @@ def _mark_seen(username, last_id):
 
 
 def _tab_title(n):
-    """브라우저 탭 제목에 안 읽은 개수 표시: (3) YUNANTAE"""
+    """브라우저 탭 제목에 안 읽은 개수 표시: (3) YUNANTAE — 숫자가 바뀔 때만 보내요"""
+    if st.session_state.get("_tab_n") == n:
+        return
+    st.session_state["_tab_n"] = n
     title = f"({n}) {APP_NAME}" if n else APP_NAME
     _run_js(f"""<script>try{{window.parent.document.title={title!r};}}catch(e){{}}</script>""")
 
 
+def _bell_opened(username):
+    """🔔을 열면 = 알림 확인 → 바로 모두 읽음 (빨간 점은 이번에 열린 목록에서만 보여요)"""
+    if st.session_state.get("notif_pop"):
+        st.session_state["notif_dots"] = st.session_state.get("notif_seen_now", 0)
+        try:
+            _mark_seen(username, st.session_state.get("notif_top", 0))
+        except Exception:
+            pass
+
+
 @st.fragment(run_every=NOTIF_CHECK_SEC)
 def notif_bell(me):
-    """상단 🔔 — 이 부분만 30초마다 다시 그려져서 다른 화면(쓰던 글 등)은 방해하지 않아요"""
+    """상단 🔔 — 이 부분만 30초마다 다시 그려져서 다른 화면(쓰던 글 등)은 방해하지 않아요
+    - 🔔을 열면 모두 읽음 처리 → 숫자가 바로 사라져요
+    - 목록에서 하나를 누르면 그 메뉴로 이동하면서 목록 창도 닫혀요"""
     try:
         items = (db.table("notifications").select("*").neq("author_id", me["username"])
-                 .order("id", desc=True).limit(30).execute().data or [])
+                 .order("id", desc=True).limit(15).execute().data or [])
         seen = _seen_id(me["username"])
     except Exception:
         return                              # 표가 아직 없으면 종을 숨겨요
     unread = [n for n in items if n["id"] > seen]
     top_id = items[0]["id"] if items else 0
+    st.session_state.update(notif_top=top_id, notif_seen_now=seen)
 
     # 새로 들어온 알림 → 팝업
     last_toast = st.session_state.get("notif_toast_id")
@@ -366,24 +381,28 @@ def notif_bell(me):
     st.session_state["notif_toast_id"] = top_id
     _tab_title(len(unread))
 
-    label = f"🔔 {len(unread)}" if unread else "🔔"
-    with st.popover(label, width="content", help="새 글·댓글 알림", key="notif_pop"):
+    if st.session_state.pop("notif_close", False):
+        st.session_state["notif_pop"] = False          # 알림을 눌러 이동했으면 목록 창을 닫아요
+    dots = st.session_state.get("notif_dots", seen)
+    # ⚠ 버튼 글자가 바뀌면 Streamlit이 다른 창으로 여겨 닫아 버려요 → 열려 있는 동안은 연 순간의 숫자 그대로
+    k = sum(n["id"] > dots for n in items) if st.session_state.get("notif_pop") else len(unread)
+    pop = st.popover(f"🔔 {k}" if k else "🔔", width="content", help="새 글·댓글 알림",
+                     key="notif_pop", on_change=_bell_opened, args=(me["username"],))
+    if not pop.open:                        # 닫혀 있을 때는 목록을 만들지 않아요 (가볍게)
+        return
+    with pop:
         if not items:
             st.caption("아직 알림이 없어요.")
-        else:
-            if unread and st.button("✔ 모두 읽음", key="notif_all", width="stretch"):
-                _mark_seen(me["username"], top_id); st.rerun()
-            for n in items[:15]:
-                when = dt.datetime.fromisoformat(n["created_at"].replace("Z", "+00:00")).astimezone(KST)
-                dot = "🔴 " if n["id"] > seen else ""
-                if st.button(f"{dot}{n['author']} · {n['message']}  ({when:%m/%d %H:%M})",
-                             key=f"nt{n['id']}", type="tertiary"):
-                    _mark_seen(me["username"], top_id)      # 목록을 확인했으니 모두 읽음으로
-                    st.session_state["goto_menu"] = n.get("menu")
-                    st.rerun(scope="app")
+        for n in items:
+            when = dt.datetime.fromisoformat(n["created_at"].replace("Z", "+00:00")).astimezone(KST)
+            dot = "🔴 " if n["id"] > dots else ""
+            if st.button(f"{dot}{n['author']} · {n['message']}  ({when:%m/%d %H:%M})",
+                         key=f"nt{n['id']}", type="tertiary"):
+                st.session_state.update(goto_menu=n.get("menu"), notif_close=True)
+                st.rerun(scope="app")
 
 
-
+# ─────────────────────────────────────────────
 # 2-4. 📣 최근 업데이트 흐르는 띠 (화면 맨 위)
 #   - notifications 표에서 메뉴별 가장 최근 소식 1개씩 → "📢 공지사항: … · 📅 일정: … · 🖼 사진첩: …"
 #   - 글자가 오른쪽→왼쪽으로 계속 흘러가요. 마우스를 올리면(휴대폰은 누르고 있으면) 잠깐 멈춰요.
@@ -417,6 +436,7 @@ TICKER_CSS = """
 </style>"""
 
 
+@st.cache_data(ttl=TICKER_CHECK_SEC, show_spinner=False)   # 모든 사람이 같은 띠 → 1분 동안 함께 써요
 def _ticker_items():
     """메뉴별 가장 최근 소식 1개씩 (최근 순서)"""
     since = (_now_utc() - dt.timedelta(days=TICKER_DAYS)).isoformat()
@@ -591,197 +611,102 @@ def event_comments(me, ev, where, boxed=True):
 
 
 # ─────────────────────────────────────────────
-# 3-0. 크리스마스 배경 (로그인 화면 전용) — 그림은 모두 코드로 그려서 외부 파일이 필요 없어요
+# 3-0. 배경 (크리스마스 집 사진 bg.webp + 내리는 눈) · 사진 위 글자 디자인
+#   - 배경 사진을 바꾸려면 GitHub에 같은 이름(bg.webp)으로 올리면 돼요.
+#   - 하얀 바탕이 필요한 상자는 key가 card_ 로 시작하는 테두리 상자(st-key-card_…)예요.
 # ─────────────────────────────────────────────
-def _tree(x, base, w, h, c="#0f3d2a"):
-    """삼각형 3단 소나무 + 반짝이 장식"""
-    p = ""
-    for i in range(3):
-        top = base - h + i * h * 0.28
-        half = w * (0.55 + i * 0.22) / 2
-        bot = top + h * 0.45
-        p += f'<polygon points="{x},{top} {x-half},{bot} {x+half},{bot}" fill="{c}"/>'
-        p += f'<path d="M{x-half} {bot} Q{x} {bot+6} {x+half} {bot}" stroke="#ffffff" stroke-opacity=".55" stroke-width="3" fill="none"/>'
-    p += f'<rect x="{x-w*.06}" y="{base-h*0.08}" width="{w*.12}" height="{h*0.12}" fill="#3b2412"/>'
-    for i, col in enumerate(["#ff4d6d", "#ffd166", "#7bdff2", "#ff4d6d", "#ffd166"]):
-        ox = x + ((i % 3) - 1) * w * 0.16
-        oy = base - h * (0.25 + 0.13 * i)
-        p += f'<circle cx="{ox:.0f}" cy="{oy:.0f}" r="{max(3, w*.025):.0f}" fill="{col}"/>'
-    p += f'<polygon points="{x},{base-h-14} {x+5},{base-h-2} {x+15},{base-h-2} {x+7},{base-h+5} {x+10},{base-h+16} {x},{base-h+9} {x-10},{base-h+16} {x-7},{base-h+5} {x-15},{base-h-2} {x-5},{base-h-2}" fill="#ffd166"/>'
-    return p
-
-
-def _reindeer(x, y, k=1.0, flip=False):
-    """오리지널 순록 (갈색 몸, 큰 뿔, 초록 목도리)"""
-    t = f'translate({x},{y}) scale({-k if flip else k},{k})'
-    return f"""<g transform="{t}">
-<g fill="#7a4a24">
-<rect x="-46" y="-14" width="9" height="46" rx="4"/><rect x="-30" y="-12" width="9" height="44" rx="4"/>
-<rect x="20" y="-12" width="9" height="44" rx="4"/><rect x="34" y="-14" width="9" height="46" rx="4"/>
-<ellipse cx="0" cy="-24" rx="54" ry="26"/>
-<path d="M30 -40 L52 -86 L68 -80 L50 -32 Z"/>
-<ellipse cx="66" cy="-92" rx="22" ry="15"/><ellipse cx="86" cy="-86" rx="12" ry="9"/>
-<path d="M-52 -30 Q-66 -40 -60 -20 Z"/></g>
-<g fill="#3b2412"><rect x="-46" y="26" width="9" height="7" rx="2"/><rect x="-30" y="26" width="9" height="7" rx="2"/>
-<rect x="20" y="26" width="9" height="7" rx="2"/><rect x="34" y="26" width="9" height="7" rx="2"/></g>
-<ellipse cx="2" cy="-16" rx="34" ry="12" fill="#c8915e"/>
-<ellipse cx="94" cy="-86" rx="5" ry="4" fill="#3b2412"/>
-<circle cx="70" cy="-96" r="3.2" fill="#1a1a1a"/><circle cx="71" cy="-97" r="1" fill="#fff"/>
-<ellipse cx="56" cy="-104" rx="9" ry="5" fill="#7a4a24" transform="rotate(-30 56 -104)"/>
-<g stroke="#b88a5a" stroke-width="5" stroke-linecap="round" fill="none">
-<path d="M62 -104 Q56 -132 70 -150"/><path d="M60 -124 Q46 -132 42 -146"/><path d="M66 -140 Q80 -146 84 -160"/>
-<path d="M74 -104 Q86 -126 104 -136"/><path d="M88 -122 Q98 -114 112 -118"/><path d="M96 -130 Q102 -146 116 -152"/></g>
-<path d="M36 -54 Q52 -40 62 -64 L58 -72 Q48 -54 38 -64 Z" fill="#1f7a4d"/>
-<rect x="34" y="-60" width="10" height="28" rx="3" fill="#1f7a4d" transform="rotate(12 39 -46)"/>
-<g fill="#fff" opacity=".85"><rect x="40" y="-60" width="3" height="8"/><rect x="48" y="-58" width="3" height="8"/></g>
-</g>"""
-
-
-def _sleigh_silhouette(x, y, k=1.0):
-    """달 앞을 지나가는 썰매와 순록 실루엣"""
-    deer = "".join(f'<g transform="translate({i*46},{-i*10})"><ellipse cx="0" cy="0" rx="16" ry="7"/>'
-                   f'<path d="M10 -3 L18 -16 L24 -14 L16 0Z"/><path d="M18 -16 l-4 -9 M20 -16 l6 -8" stroke="#0a1a33" stroke-width="2"/>'
-                   f'<path d="M-12 4 l-6 8 M-6 5 l-2 9 M8 5 l4 8 M12 4 l8 6" stroke="#0a1a33" stroke-width="2"/></g>' for i in range(4))
-    return (f'<g transform="translate({x},{y}) scale({k})" fill="#0a1a33">'
-            f'<path d="M-120 10 h70 q14 0 14 -14 v-6 h8 v10 q0 22 -24 22 h-74 q-10 0 -10 -8Z"/>'
-            f'<path d="M-112 -2 h46 v-14 h-40 Z"/><path d="M-50 0 L0 -4" stroke="#0a1a33" stroke-width="1.5"/>'
-            f'<g transform="translate(10,-2)">{deer}</g></g>')
-
-
-def christmas_svg():
-    import random
-    rnd = random.Random(7)
-    stars = "".join(f'<circle cx="{rnd.randint(0,1600)}" cy="{rnd.randint(0,520)}" r="{rnd.choice([1,1,1.5,2])}" fill="#fff" opacity="{rnd.uniform(.35,.95):.2f}"/>' for _ in range(140))
-    bulbs = "".join(f'<circle cx="{40+i*62}" cy="{38+18*abs(((i%10)-5))/5:.0f}" r="7" fill="{["#ff4d6d","#ffd166","#7bdff2","#9bf6a0"][i%4]}"/>' for i in range(26))
-    trees = (_tree(70, 850, 120, 200, "#0b3322") + _tree(170, 840, 210, 330) + _tree(330, 860, 150, 240, "#0b3322") +
-             _tree(800, 890, 100, 160, "#0b3322") + _tree(940, 870, 140, 220) +
-             _tree(1080, 880, 120, 190, "#0b3322") + _tree(1300, 845, 230, 360) + _tree(1470, 870, 160, 250, "#0b3322") +
-             _tree(1570, 880, 110, 180))
-    deer = _reindeer(470, 880, 1.0) + _reindeer(690, 905, 0.75, flip=True)
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMax slice">
-<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#06152e"/><stop offset=".6" stop-color="#0d2d55"/><stop offset="1" stop-color="#1b4b7a"/></linearGradient>
-<radialGradient id="moon" cx=".5" cy=".5" r=".5"><stop offset=".6" stop-color="#fff8dc"/><stop offset="1" stop-color="#fff8dc" stop-opacity="0"/></radialGradient></defs>
-<rect width="1600" height="1000" fill="url(#sky)"/>{stars}
-<circle cx="1320" cy="170" r="110" fill="url(#moon)" opacity=".35"/><circle cx="1320" cy="170" r="58" fill="#fff8dc"/>{_sleigh_silhouette(1250, 185, 0.9)}
-<path d="M0 30 Q400 90 800 40 T1600 40" stroke="#2b3a4a" stroke-width="2" fill="none"/>{bulbs}
-<path d="M0 820 Q300 760 620 800 T1200 790 T1600 800 V1000 H0Z" fill="#dfe9f5"/>
-<path d="M0 880 Q400 840 800 875 T1600 870 V1000 H0Z" fill="#f4f8fc"/>{trees}
-{deer}
-<g fill="#b3202f"><rect x="560" y="842" width="46" height="38" rx="3"/><rect x="610" y="852" width="34" height="28" rx="3" fill="#1f7a4d"/></g>
-<g fill="#ffd166"><rect x="580" y="842" width="6" height="38"/><rect x="624" y="852" width="6" height="28"/></g>
-</svg>"""
-    from urllib.parse import quote
-    return "data:image/svg+xml;charset=utf-8," + quote(svg)
-
-
-BG_IMAGE = "bg.webp"      # 배경 사진 (GitHub에 같은 이름으로 올리면 바뀜, 없으면 그림(SVG) 배경)
-BG_DIM = 0.0              # 배경 사진 어둡게 (0 = 원본 그대로, 0.3 = 조금 어둡게)
-CARD_ALPHA = 0.55         # 앱 내용 흰 판 진하기 (1 = 완전 흰색, 0.4 = 배경이 많이 보임)
+BG_IMAGE = "bg.webp"
 LOGIN_ALPHA = 0.45        # 로그인 상자 진하기
-GLASS_MODE = True         # True = 흰 판 없이 사진 위에 바로 글자(흰 글씨 + 그림자), 카드·표만 하얗게 / False = 예전 반투명 흰 판
-# 사진 위 글자 디자인 (GLASS_MODE). 하얀 바탕이 필요한 상자는 key가 card_ 로 시작하는 테두리 상자(st-key-card_…)
-GLASS_CSS = """
-.block-container{background:transparent !important;box-shadow:none !important;border-top:none !important}
-.block-container :is(h1,h2,h3,h4),
-.block-container [data-testid="stMarkdownContainer"]>:is(p,ul,ol),
-.block-container [data-testid="stMarkdownContainer"]>:is(p,ul,ol) *,
-.block-container [data-testid="stCaptionContainer"],.block-container [data-testid="stCaptionContainer"] *,
-.block-container [data-testid="stWidgetLabel"] *,
-.block-container [data-testid="stBaseButton-tertiary"],.block-container [data-testid="stBaseButton-tertiary"] *{
-  color:#fff !important;text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 8px rgba(0,0,0,.75) !important}
-.block-container :is(div[class*="st-key-card_"],div[class*="st-key-nrow"],[data-testid="stExpander"],[data-testid="stForm"],[data-testid="stAlert"],
-  button:not([data-testid="stBaseButton-tertiary"]),[data-baseweb="select"],[data-testid="stDataFrame"])
-  :is(h1,h2,h3,h4,p,ul,ol,li,span,label,small,strong,b,em,a,[data-testid="stCaptionContainer"]){
-  color:#14212e !important;text-shadow:none !important}
-.block-container :is(div[class*="st-key-card_"],div[class*="st-key-nrow"],[data-testid="stExpander"],[data-testid="stForm"]) [data-testid="stCaptionContainer"] *{color:#5b6b7a !important}
-.block-container div[class*="st-key-card_"]{background:rgba(255,255,255,.9);border-radius:.6rem}
-.block-container [data-testid="stExpander"] details{background:rgba(255,255,255,.93) !important}
-.block-container [data-testid="stForm"]{background:rgba(255,255,255,.93) !important}
-.block-container hr{border-color:rgba(255,255,255,.5)}
-.block-container :is(h1,h2,h3,h4) *{color:#fff !important;text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 8px rgba(0,0,0,.75) !important}
-.block-container [data-testid="stButtonGroup"] button{background:rgba(255,255,255,.95) !important}
-.block-container [data-testid="stButtonGroup"] button[aria-checked="true"]{background:#c8102e !important;border-color:#c8102e !important}
-.block-container [data-testid="stButtonGroup"] button[aria-checked="true"] *{color:#fff !important}
-.block-container [data-testid] button[data-testid^="stBaseButton-primary"] :is(p,span,div){color:#fff !important;text-shadow:none !important}
-.yt-onphoto,.yt-onphoto *{color:#fff !important;text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 8px rgba(0,0,0,.75) !important}
-"""
+SHADOW = "text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 8px rgba(0,0,0,.75) !important"
+WHITE_BOX = ('div[class*="st-key-card_"],div[class*="st-key-nrow"],[data-testid="stExpander"],'
+             '[data-testid="stForm"],[data-testid="stAlert"]')
 
 
 @st.cache_data(show_spinner=False)
 def bg_image_url():
     """배경 사진을 화면에 바로 넣을 수 있는 data 주소로 (없으면 빈 값)"""
-    import base64, os
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), BG_IMAGE)
     try:
-        with open(path, "rb") as f:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), BG_IMAGE), "rb") as f:
             return "data:image/webp;base64," + base64.b64encode(f.read()).decode()
     except OSError:
         return ""
 
 
+@st.cache_data(show_spinner=False)
 def christmas_css(mode="login"):
-    """mode='login': 가운데 작은 유리 카드 / mode='app': 넓은 밝은 카드(달력·표가 잘 보이게)"""
+    """mode='login': 가운데 작은 유리 카드 / mode='app': 사진 위에 바로 글자(흰 글씨 + 그림자), 카드·표만 하얗게"""
     photo = bg_image_url()
-    if photo:   # 사진 배경 + 살짝 어둡게(글자가 잘 보이게)
-        stapp = (f'[data-testid="stApp"]{{background:linear-gradient(rgba(6,21,46,{BG_DIM}),rgba(6,21,46,{BG_DIM})),'
-                 f'url("{photo}") 30% 60% / cover no-repeat fixed, #1a1410}}')
-    else:
-        stapp = f'[data-testid="stApp"]{{background:url("{christmas_svg()}") center bottom / cover no-repeat fixed, #06152e}}'
-    bg = stapp + f"""
-[data-testid="stHeader"]{{background:transparent}}
-[data-testid="stApp"]::before{{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+    bg = (f'[data-testid="stApp"]{{background:url("{photo}") 30% 60% / cover no-repeat fixed,#1a1410}}' if photo
+          else '[data-testid="stApp"]{background:#0d2d55}')
+    # 내리는 눈: 배경 위치를 바꾸는 대신 판을 통째로 미끄러뜨려(transform) 휴대폰에서도 가볍게 움직여요
+    bg += """
+[data-testid="stHeader"]{background:transparent}
+[data-testid="stApp"]::before,[data-testid="stApp"]::after{content:"";position:fixed;left:0;right:0;bottom:0;
+  pointer-events:none;z-index:0;will-change:transform}
+[data-testid="stApp"]::before{top:-300px;background-size:400px 300px;opacity:.85;animation:snowA 14s linear infinite;
   background-image:radial-gradient(3px 3px at 20px 30px,#fff,transparent),radial-gradient(2px 2px at 80px 120px,#fff,transparent),
   radial-gradient(3px 3px at 150px 60px,#fff,transparent),radial-gradient(2px 2px at 220px 180px,#fff,transparent),
-  radial-gradient(4px 4px at 300px 90px,#fff,transparent),radial-gradient(2px 2px at 360px 220px,#fff,transparent);
-  background-size:400px 300px;opacity:.85;animation:snow 14s linear infinite}}
-[data-testid="stApp"]::after{{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+  radial-gradient(4px 4px at 300px 90px,#fff,transparent),radial-gradient(2px 2px at 360px 220px,#fff,transparent)}
+[data-testid="stApp"]::after{top:-400px;background-size:500px 400px;opacity:.6;animation:snowB 22s linear infinite;
   background-image:radial-gradient(5px 5px at 50px 50px,#fff,transparent),radial-gradient(3px 3px at 190px 150px,#fff,transparent),
-  radial-gradient(4px 4px at 320px 260px,#fff,transparent);background-size:500px 400px;opacity:.6;animation:snow 22s linear infinite}}
-@keyframes snow{{from{{background-position:0 -300px}}to{{background-position:120px 900px}}}}
-@media (prefers-reduced-motion:reduce){{[data-testid="stApp"]::before,[data-testid="stApp"]::after{{animation:none}}}}
+  radial-gradient(4px 4px at 320px 260px,#fff,transparent)}
+@keyframes snowA{to{transform:translate3d(0,300px,0)}}
+@keyframes snowB{to{transform:translate3d(0,400px,0)}}
+@media (prefers-reduced-motion:reduce){[data-testid="stApp"]::before,[data-testid="stApp"]::after{animation:none}}
 """
     if mode == "login":
-        card = """
-.block-container{position:relative;z-index:1;max-width:520px;margin-top:4vh;padding:28px 28px 20px;
-  background:rgba(8,26,52,LOGIN_A);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);
-  border:1px solid rgba(255,255,255,.22);border-radius:22px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
-.block-container, .block-container p, .block-container label, .block-container h1, .block-container span{color:#fff !important}
-.block-container label, .block-container [data-testid="stCaptionContainer"]{text-shadow:0 1px 3px rgba(0,0,0,.6)}
-.block-container [data-baseweb="tab"] p{color:#e8f0ff !important}
-.block-container input{color:#111 !important}
+        card = f"""
+.block-container{{position:relative;z-index:1;max-width:520px;margin-top:4vh;padding:28px 28px 20px;
+  background:rgba(8,26,52,{LOGIN_ALPHA});backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);
+  border:1px solid rgba(255,255,255,.22);border-radius:22px;box-shadow:0 20px 60px rgba(0,0,0,.35)}}
+.block-container,.block-container p,.block-container label,.block-container h1,.block-container span{{color:#fff !important}}
+.block-container label,.block-container [data-testid="stCaptionContainer"]{{text-shadow:0 1px 3px rgba(0,0,0,.6)}}
+.block-container [data-baseweb="tab"] p{{color:#e8f0ff !important}}
+.block-container input{{color:#111 !important}}
 """
     else:
-        card = """
-.block-container{position:relative;z-index:1;max-width:1200px;margin:2vh auto 4vh;padding:20px 26px 28px;
-  background:rgba(255,255,255,CARD_A);border-radius:20px;border-top:6px solid #c8102e;
-  box-shadow:0 18px 50px rgba(0,0,0,.25)}
-/* 흰 판 위에 바로 놓인 제목·글자는 하얀 빛 테두리로 또렷하게 */
-.block-container h1,.block-container h2,.block-container h3,.block-container [data-testid="stCaptionContainer"],
-.block-container [data-testid="stMarkdownContainer"]>p{text-shadow:0 0 4px #fff,0 0 8px #fff,0 0 2px #fff}
-.block-container, .block-container p, .block-container label, .block-container span, .block-container h1,
-.block-container h2, .block-container h3, .block-container li{color:#14212e}
-@media (max-width:640px){.block-container{margin:0;padding:14px 10px 20px;border-radius:0}}
-.block-container [data-testid="stExpander"] details,.block-container [data-testid="stVerticalBlockBorderWrapper"],
-.block-container [data-testid="stForm"],.block-container [data-testid="stDataFrame"]{background:rgba(255,255,255,.92) !important}
-.block-container{color-scheme:light}
+        card = f"""
+.block-container{{position:relative;z-index:1;max-width:1200px;margin:2vh auto 4vh;padding:1.2rem 26px 28px;color-scheme:light}}
+@media (max-width:640px){{.block-container{{margin:0;padding:1.2rem 10px 20px}}}}
+.block-container,.block-container p,.block-container label,.block-container span,.block-container li{{color:#14212e}}
 .block-container input,.block-container textarea,.block-container [data-baseweb="select"]>div,
-.block-container [data-baseweb="input"],.block-container [data-baseweb="textarea"],.block-container [data-baseweb="base-input"]{
-  background:#fff !important;color:#14212e !important}
-.block-container [data-testid="stExpander"] details,.block-container [data-testid="stVerticalBlockBorderWrapper"]{
-  background:#fff;border-color:#d5dde6 !important}
-.block-container [data-testid="stExpander"] summary{background:#f4f7fb;color:#14212e}
+.block-container [data-baseweb="input"],.block-container [data-baseweb="textarea"],.block-container [data-baseweb="base-input"]{{
+  background:#fff !important;color:#14212e !important}}
+.block-container [data-testid="stExpander"] details{{background:rgba(255,255,255,.93) !important;border-color:#d5dde6 !important}}
+.block-container [data-testid="stVerticalBlockBorderWrapper"]{{background:rgba(255,255,255,.92) !important;border-color:#d5dde6 !important}}
+.block-container [data-testid="stExpander"] summary{{background:#f4f7fb;color:#14212e}}
+.block-container [data-testid="stForm"]{{background:rgba(255,255,255,.93) !important;border-color:#d5dde6}}
+.block-container [data-testid="stDataFrame"]{{background:rgba(255,255,255,.92) !important}}
 .block-container button[kind="secondary"],.block-container [data-testid="stBaseButton-secondary"],
-.block-container [data-testid="stBaseButton-secondaryFormSubmit"]{background:#fff;color:#14212e;border-color:#c5d0dc}
-.block-container [data-testid="stSegmentedControl"] button{background:#fff;color:#14212e;border-color:#c5d0dc}
-.block-container [data-testid="stSegmentedControl"] button[aria-checked="true"],
-.block-container [data-testid="stSegmentedControl"] button[kind="segmented_controlActive"]{background:#c8102e;color:#fff;border-color:#c8102e}
-.block-container [data-testid="stFileUploaderDropzone"]{background:#f4f7fb;color:#14212e}
-.block-container [data-testid="stForm"]{background:#fff;border-color:#d5dde6}
-.block-container code{background:#eef2f7;color:#14212e}
+.block-container [data-testid="stBaseButton-secondaryFormSubmit"]{{background:#fff;color:#14212e;border-color:#c5d0dc}}
+.block-container [data-testid="stFileUploaderDropzone"]{{background:#f4f7fb;color:#14212e}}
+.block-container code{{background:#eef2f7;color:#14212e}}
+.block-container hr{{border-color:rgba(255,255,255,.5)}}
+/* 사진 위에 바로 놓인 글자는 흰 글씨 + 그림자 */
+.block-container :is(h1,h2,h3,h4),.block-container :is(h1,h2,h3,h4) *,
+.block-container [data-testid="stMarkdownContainer"]>:is(p,ul,ol),
+.block-container [data-testid="stMarkdownContainer"]>:is(p,ul,ol) *,
+.block-container [data-testid="stCaptionContainer"],.block-container [data-testid="stCaptionContainer"] *,
+.block-container [data-testid="stWidgetLabel"] *,
+.block-container [data-testid="stBaseButton-tertiary"],.block-container [data-testid="stBaseButton-tertiary"] *,
+.yt-onphoto,.yt-onphoto *{{color:#fff !important;{SHADOW}}}
+/* 하얀 상자 안의 글자는 진한 색 */
+.block-container :is({WHITE_BOX},button:not([data-testid="stBaseButton-tertiary"]),[data-baseweb="select"],[data-testid="stDataFrame"])
+  :is(h1,h2,h3,h4,p,ul,ol,li,span,label,small,strong,b,em,a,[data-testid="stCaptionContainer"]){{
+  color:#14212e !important;text-shadow:none !important}}
+.block-container :is(div[class*="st-key-card_"],div[class*="st-key-nrow"],[data-testid="stExpander"],[data-testid="stForm"]) [data-testid="stCaptionContainer"] *{{color:#5b6b7a !important}}
+.block-container div[class*="st-key-card_"]{{background:rgba(255,255,255,.9);border-radius:.6rem}}
+/* 상단 메뉴 */
+div[data-testid="stSegmentedControl"] button{{min-height:44px;font-size:15px}}
+.block-container :is([data-testid="stButtonGroup"],[data-testid="stSegmentedControl"]) button{{background:rgba(255,255,255,.95) !important;color:#14212e;border-color:#c5d0dc}}
+.block-container :is([data-testid="stButtonGroup"],[data-testid="stSegmentedControl"]) button[aria-checked="true"]{{background:#c8102e !important;border-color:#c8102e !important}}
+.block-container :is([data-testid="stButtonGroup"],[data-testid="stSegmentedControl"]) button[aria-checked="true"] *{{color:#fff !important}}
+.block-container [data-testid] button[data-testid^="stBaseButton-primary"] :is(p,span,div){{color:#fff !important;text-shadow:none !important}}
+@media (max-width:640px){{   /* 휴대폰: 제목·🔔·로그아웃이 한 줄에 겹치지 않게 조금 작게 */
+  .ytl:not(.glow){{font-size:21px !important;letter-spacing:.02em !important}}
+  .block-container [data-testid="stBaseButton-tertiary"] p{{font-size:13px}}
+}}
 """
-    card = card.replace("CARD_A", str(CARD_ALPHA)).replace("LOGIN_A", str(LOGIN_ALPHA))
-    if mode != "login" and photo and GLASS_MODE:
-        card += GLASS_CSS
     return "<style>" + bg + card + "</style>"
 
 
@@ -865,13 +790,7 @@ def login_page():
 # ─────────────────────────────────────────────
 # 4-0. 홈 (메인 화면): 다가오는 일정 + 최근 공지
 # ─────────────────────────────────────────────
-WEATHER_CITY = "인천"   # 홈 날씨 지역 (2026-12-07 인천으로 고정). 바꾸려면 아래 CITIES 안의 이름으로 바꾸면 돼요
-CITIES = {  # 이름: (위도, 경도) — 필요하면 여기에 도시를 더 넣으면 돼요
-    "서울": (37.57, 126.98), "인천": (37.46, 126.71), "수원": (37.26, 127.03), "춘천": (37.88, 127.73),
-    "대전": (36.35, 127.38), "청주": (36.64, 127.49), "대구": (35.87, 128.60), "포항": (36.02, 129.34),
-    "부산": (35.18, 129.08), "울산": (35.54, 129.31), "광주": (35.16, 126.85), "전주": (35.82, 127.15),
-    "강릉": (37.75, 128.90), "제주": (33.50, 126.53),
-}
+WEATHER_CITY = ("인천", 37.46, 126.71)   # 홈 날씨 지역 (이름, 위도, 경도) — 바꾸려면 여기만 고치면 돼요
 # WMO 날씨 코드 → (아이콘, 설명)
 WMO = {0: ("☀️", "맑음"), 1: ("🌤", "대체로 맑음"), 2: ("⛅", "구름 조금"), 3: ("☁️", "흐림"),
        45: ("🌫", "안개"), 48: ("🌫", "안개"), 51: ("🌦", "이슬비"), 53: ("🌦", "이슬비"), 55: ("🌦", "이슬비"),
@@ -894,10 +813,10 @@ def weekly_weather(lat, lon):
 
 
 def weather_block():
-    city = WEATHER_CITY
+    city, lat, lon = WEATHER_CITY
     st.subheader(f"🌤 {city} 주간 날씨")
     try:
-        d = weekly_weather(*CITIES[city])
+        d = weekly_weather(lat, lon)
     except Exception:
         st.caption("날씨 정보를 잠시 불러오지 못했어요. 조금 뒤 새로고침해 주세요.")
         return
@@ -947,10 +866,7 @@ export default function (component) {
   });
 }
 """
-try:
-    _list_click = st.components.v2.component("yt_list_click", js=LIST_CLICK_JS)
-except Exception:
-    _list_click = None
+_list_click = st.components.v2.component("yt_list_click", js=LIST_CLICK_JS)
 
 
 @st.dialog("📅 일정", width="medium", on_dismiss="rerun")   # 창을 닫으면 홈의 반응·댓글 수도 새로 그려요
@@ -1028,16 +944,11 @@ def home_page(me):
                       f"<div class='hx'><div class='ht'>{html.escape(e.get('ev_time') or '종일')} · {html.escape(e['title'])}</div>"
                       f"{memo}<div class='ha'>{html.escape(e['author'])} 작성 · <span class='hc'>{info}눌러서 댓글·반응 ›</span></div>"
                       f"</div></div>")
-        if shown and _list_click:
+        if shown:
             res = _list_click(data=HOME_EV_CSS + "".join(cards), key=f"homeev{n}", on_ev_change=lambda: None)
             clicked = getattr(res, "ev", None)
             if clicked:
                 event_dialog(me, int(clicked))
-        elif shown:      # 예전 Streamlit(v2 없음): 그림 + 아래 작은 버튼
-            for e, card in zip(shown, cards):
-                st.markdown(HOME_EV_CSS + card, unsafe_allow_html=True)
-                if st.button("💬 댓글·반응", key=f"hev{e['id']}", type="tertiary"):
-                    event_dialog(me, e["id"])
         if len(evs) > 15:
             st.caption(f"외 {len(evs) - 15}개 일정은 📅 달력에서 볼 수 있어요.")
 
@@ -1194,7 +1105,6 @@ document.getElementById("b").onclick = async function () {{
 
 # ── 달력 칸 누르기 ──
 #   Streamlit의 st.components.v2로 달력 표를 그리고, 칸을 누르면 그 날짜를 파이썬으로 돌려받아요.
-#   (예전 Streamlit이라 v2가 없으면 예전처럼 그림만 보여 주고, 아래 '날짜별 일정'으로 보면 돼요)
 CAL_CLICK_JS = """
 export default function (component) {
   const { data, setTriggerValue, parentElement } = component;
@@ -1206,10 +1116,7 @@ export default function (component) {
   });
 }
 """
-try:
-    _cal_click = st.components.v2.component("yt_calendar_click", js=CAL_CLICK_JS)
-except Exception:
-    _cal_click = None
+_cal_click = st.components.v2.component("yt_calendar_click", js=CAL_CLICK_JS)
 
 
 def day_events(me, day, where):
@@ -1291,15 +1198,12 @@ def calendar_page(me):
         st.session_state["cal_pick_month"] = m
     pick = st.session_state["cal_pick"]
     cal = month_html(m, by_day, today, pick)
-    if _cal_click:
-        res = _cal_click(data=cal, key=f"calclick{m.isoformat()}", on_day_change=lambda: None)
-        clicked = getattr(res, "day", None)
-        if clicked:
-            day = dt.date.fromisoformat(clicked)
-            st.session_state["cal_pick"] = day
-            day_dialog(me, day)
-    else:
-        st.markdown(cal, unsafe_allow_html=True)
+    res = _cal_click(data=cal, key=f"calclick{m.isoformat()}", on_day_change=lambda: None)
+    clicked = getattr(res, "day", None)
+    if clicked:
+        day = dt.date.fromisoformat(clicked)
+        st.session_state["cal_pick"] = day
+        day_dialog(me, day)
     st.caption(f"이번 달 일정 {len(evs)}개 · 파란 테두리가 오늘이에요 · **날짜 칸을 누르면 그날 일정이 열려요.**")
     calendar_downloads(m, evs, by_day)
 
@@ -1790,7 +1694,13 @@ def qna_page(me):
                 notify(me, "💬 Q&A", f"새 질문: {_short(title)}")
                 st.rerun()
 
-    for q in rows("questions"):
+    qs = rows("questions")
+    answers = {}                                     # 답변은 질문마다 따로 부르지 않고 한 번에 불러와요 (빠름)
+    if qs:
+        for a in (db.table("answers").select("*").in_("question_id", [q["id"] for q in qs])
+                  .order("created_at").execute().data or []):
+            answers.setdefault(a["question_id"], []).append(a)
+    for q in qs:
         tag = "✅ 해결됨" if q["solved"] else "⏳ 답변 대기"
         with st.expander(f"{tag}  |  {q['title']}  —  {q['author']}"):
             st.write(q.get("body") or "")
@@ -1802,7 +1712,7 @@ def qna_page(me):
                 if b2.button("질문 삭제", key=f"qdel{q['id']}"):
                     db.table("questions").delete().eq("id", q["id"]).execute(); st.rerun()
             st.markdown("---")
-            for a in rows("answers", desc=False, question_id=q["id"]):
+            for a in answers.get(q["id"], []):
                 st.markdown(f"💬 {a['body']}")
                 st.caption(a["author"])
                 if can_edit(me, a) and st.button("답변 삭제", key=f"adel{a['id']}", type="tertiary"):
@@ -1870,43 +1780,26 @@ if st.session_state.pop("set_cookie", None):
 for _k in [k for k in st.session_state if str(k).startswith("rx_cache_")]:
     del st.session_state[_k]
 
-# 접속 중에 사용 중지·삭제되면 바로 로그아웃
-if not me["admin"]:
+# 접속 중에 사용 중지·삭제되면 로그아웃 (매번이 아니라 1분에 한 번만 확인해서 가볍게)
+if not me["admin"] and (st.session_state.get("_ucheck", 0) + 60 < dt.datetime.now().timestamp()):
     cur = rows("users", username=me["username"])
     if not cur or cur[0]["status"] != "approved":
         logout()
+    st.session_state["_ucheck"] = dt.datetime.now().timestamp()
 
-# ── 크리스마스 배경 + 상단 메뉴바 (휴대폰에서도 바로 보이게 화면 맨 위에 가로로) ──
-st.markdown(christmas_css("app"), unsafe_allow_html=True)
-st.markdown(RX_CSS, unsafe_allow_html=True)            # 😆 반응 버튼 모양 (화면 전체에 한 번만)
-st.markdown("""
-<style>
-.block-container{padding-top:1.2rem}
-@media (max-width:640px){   /* 휴대폰: 제목·🔔·접기·로그아웃이 한 줄에 겹치지 않게 조금 작게 */
-  .ytl:not(.glow){font-size:21px !important;letter-spacing:.02em !important}
-  .block-container [data-testid="stBaseButton-tertiary"] p{font-size:13px}
-}
-div[data-testid="stSegmentedControl"] button{min-height:44px;font-size:15px}
-</style>""", unsafe_allow_html=True)
+# ── 배경 + 상단 메뉴바 (휴대폰에서도 바로 보이게 화면 맨 위에 가로로) ──
+st.markdown(christmas_css("app") + RX_CSS, unsafe_allow_html=True)
 update_ticker()                         # 📣 맨 위: 최근 업데이트 흐르는 띠
 menu_list = ["🏠 홈", "📢 공지사항", "📅 달력", "🖼 사진첩", "💬 Q&A"] + (["👥 회원 관리"] if me["admin"] else [])
 goto = st.session_state.pop("goto_menu", None)      # 🔔 알림을 눌렀을 때 그 메뉴로 이동
 if goto in menu_list:
     st.session_state["menu"] = goto
-# 🔼 메뉴별 접기: 메뉴마다 내용을 접어 두고 배경 사진을 크게 볼 수 있어요 (접힌 상태는 메뉴마다 따로 기억)
-cur_menu = st.session_state.get("menu") or menu_list[0]
-menu_fold = st.session_state.setdefault("menu_fold", {})
 # 한 줄 가로 배치: 왼쪽 YUNANTAE, 오른쪽 위 작은 🔔·로그아웃 (휴대폰에서도 줄이 나뉘지 않게 wrap=False)
 with st.container(horizontal=True, wrap=False, vertical_alignment="center", gap="small"):
     st.markdown(f"<div style='white-space:nowrap'>{rainbow(size=28, shadow=False)}</div>",
                 unsafe_allow_html=True, width="stretch")
     with st.container(horizontal=True, wrap=False, width="content", vertical_alignment="center", gap="small"):
         notif_bell(me)                      # 🔔과 로그아웃을 오른쪽 끝에 붙여서 묶어요
-        _folded = menu_fold.get(cur_menu, False)
-        if st.button("🔽 펼치기" if _folded else "🔼 접기", type="tertiary", key="fold_btn",
-                     help="이 메뉴 내용을 접어 배경 사진을 크게 봐요 · 다시 누르면 펼쳐져요 (메뉴마다 따로 기억)"):
-            menu_fold[cur_menu] = not _folded
-            st.rerun()
         if st.button("로그아웃", type="tertiary", key="logout_btn",
                      help=f"{me['name']}님 로그아웃 · 이 기기의 자동 로그인도 함께 풀려요"):
             logout()
@@ -1918,13 +1811,6 @@ if st.session_state.get("_last_menu") != menu:      # 메뉴를 새로 누르면
     if not goto:
         st.session_state.update(notice_id=None, notice_mode=None, album=None)
     st.session_state["_last_menu"] = menu
-# 메뉴 아래 구분선은 없앴어요 (메뉴와 내용 사이 공백을 최소로)
-
-if menu_fold.get(menu, False):
-    st.markdown("<div class='yt-onphoto' style='font-size:13px;color:#4a5866;text-align:center;padding:2px 0'>"
-                f"📂 <b>{menu}</b> 내용을 접었어요 · 오른쪽 위 <b>🔽 펼치기</b>를 누르면 다시 보여요</div>",
-                unsafe_allow_html=True)
-    st.stop()
 
 try:
     if menu.startswith("🏠"):
